@@ -1,0 +1,58 @@
+{
+  "spec_id": "SPEC-CODEREVIEW-001",
+  "title": "代码审查工作流 wf_codereview_001",
+  "description": "输入新提交的 Diff 与项目说明，三个检查角色并行审查代码规范、逻辑漏洞与安全风险，汇总后由门禁判定 Merge 或 Reject，出现 Critical 则退回修改。",
+  "stages": [
+    {
+      "stage_id": "S-01",
+      "name": "解析 Diff 与项目说明",
+      "role": "parser",
+      "deliverable": "解析结果",
+      "depends_on": [],
+      "priority": 100
+    },
+    {
+      "stage_id": "S-02",
+      "name": "代码规范审查",
+      "role": "style-reviewer",
+      "deliverable": "规范审查结论",
+      "depends_on": ["S-01"],
+      "priority": 50
+    },
+    {
+      "stage_id": "S-03",
+      "name": "逻辑漏洞审查",
+      "role": "logic-reviewer",
+      "deliverable": "逻辑审查结论",
+      "depends_on": ["S-01"],
+      "priority": 50
+    },
+    {
+      "stage_id": "S-04",
+      "name": "安全风险审查",
+      "role": "security-reviewer",
+      "deliverable": "安全审查结论",
+      "depends_on": ["S-01"],
+      "priority": 50
+    },
+    {
+      "stage_id": "S-05",
+      "name": "汇总审查结论",
+      "role": "aggregator",
+      "deliverable": "汇总报告",
+      "depends_on": ["S-02", "S-03", "S-04"],
+      "priority": 100
+    },
+    {
+      "stage_id": "S-06",
+      "name": "门禁判定与修改建议",
+      "role": "gatekeeper",
+      "deliverable": "Merge/Reject 结论与修改建议",
+      "depends_on": ["S-05"],
+      "priority": 100
+    }
+  ],
+  "context": {
+    "project_readme.md": "（可选）项目说明与编码约定"
+  }
+}

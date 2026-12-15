@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>月度账本</title>
+<style>
+:root{color-scheme:light;--ink:#202d2a;--soft:#6b7872;--line:#e1e7df;--pine:#17483c;--warm:#faf8f2;--white:#fff;font:15px/1.5 "Segoe UI","Microsoft Yahei",sans-serif}*{box-sizing:border-box}body{margin:0;background:#f2f3ed;color:var(--ink)}header{background:#153c33;color:#fff;padding:26px clamp(18px,7vw,88px);display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}h1,h2,p{margin:0}h1{font-size:clamp(24px,4vw,40px);letter-spacing:-.045em}h2{font-size:17px}.top-sub{color:#b4d0c1;font-size:13px;margin-top:3px}.toolbar,.tabs,.form-grid{display:flex;gap:8px;align-items:end;flex-wrap:wrap}main{width:min(1120px,100%);padding:22px clamp(13px,3vw,30px) 40px;margin:auto}.tabs{border-bottom:1px solid #cad6cd;margin-bottom:18px}.tabs button{border-radius:6px 6px 0 0;border:0;background:transparent;color:var(--soft);font-weight:650}.tabs button[aria-pressed="true"]{color:var(--pine);background:#dfeae0}.panel,.metric{background:var(--white);border:1px solid var(--line);border-radius:11px;padding:17px}.panel+.panel{margin-top:12px}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}.metric small{color:var(--soft)}.metric strong{display:block;font-size:clamp(19px,4vw,30px);margin-top:4px;font-variant-numeric:tabular-nums}.metric.alert{background:#fff4e8}.metric.alert strong{color:#924422}.panel-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}.budget-row{display:grid;grid-template-columns:minmax(100px,.38fr) minmax(90px,1fr) minmax(120px,.48fr);gap:12px;align-items:center;border-bottom:1px solid var(--line);padding:10px 0}.track{height:7px;background:#e5eee7;border-radius:6px;overflow:hidden}.bar{height:100%;background:#327966;border-radius:6px}.budget-row.over .bar{background:#b56a39}.budget-text{font-size:12px;color:var(--soft);text-align:right}.budget-row.over .budget-text{color:#9b4527}.table-box{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:8px 7px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}td.note{white-space:normal;min-width:130px;overflow-wrap:anywhere}th{background:var(--warm);color:#54645c}.state{display:inline-block;padding:2px 8px;border-radius:20px;background:#ecefe9;font-size:11px}.state.posted{background:#e1f1e6;color:#305e4b}.state.void{background:#f9e9df;color:#8c4229}button,input,select{font:inherit;border:1px solid #cad6cc;border-radius:6px;padding:6px 9px}button{cursor:pointer;background:white;color:#254d43}button:hover{background:#eef4ee}.primary{background:var(--pine);color:white;border-color:var(--pine)}.primary:hover{background:#216554}header button{border-color:#588074;background:#244d43;color:white}header button:hover{background:#35695a}label{display:grid;gap:3px;color:var(--soft);font-size:12px}.wide{flex:1;min-width:145px}.status{min-height:23px;color:#316250;margin-bottom:8px}.error{color:#963725}.muted{color:var(--soft);font-size:13px}[hidden]{display:none!important}:focus-visible{outline:2px solid #488e76;outline-offset:2px}@media(max-width:680px){.metrics{grid-template-columns:1fr}.budget-row{grid-template-columns:minmax(75px,.7fr) 1fr}.budget-text{grid-column:2}.toolbar{flex-wrap:wrap}}
+</style></head>
+<body>
+<header>
+  <div><h1 id="title">月度账本</h1><p class="top-sub">账目、分类预算与月度对账</p></div>
+  <div class="toolbar"><label style="color:#d3e8df">查看月份<input id="period" type="month" required></label><button id="sample">导入当月示例</button></div>
+</header>
+<main>
+  <nav class="tabs" aria-label="账本导航"><button data-view="dashboard" aria-pressed="true">月度概览</button><button data-view="entries" aria-pressed="false">账目流水</button><button data-view="budgets" aria-pressed="false">预算与分类</button></nav>
+  <p class="status" id="status" role="status"></p>
+  <section id="dashboard">
+    <div class="metrics">
+      <div class="metric"><small>本月已入账</small><strong id="spent">—</strong></div>
+      <div class="metric"><small>已设预算余量</small><strong id="remaining">—</strong></div>
+      <div class="metric alert"><small>超额分类</small><strong id="over">—</strong></div>
+    </div>
+    <div class="panel"><div class="panel-head"><h2>分类使用情况</h2><button id="export">下载本月 CSV</button></div><div id="bars"></div></div>
+  </section>
+  <section id="entries" hidden>
+    <div class="panel"><div class="panel-head"><h2 id="entryTitle">新建账目草稿</h2><button id="cancelEdit" type="button" hidden>取消编辑</button></div>
+      <form class="form-grid" id="entryForm">
+        <label>金额（元）<input id="amount" type="number" min="0" step="0.01" required></label>
+        <label>分类<select id="entryCategory" required></select></label>
+        <label>日期<input id="entryDate" type="date" required></label>
+        <label class="wide">备注<input id="note" maxlength="160" placeholder="例如，午餐或交通费"></label><button class="primary">保存草稿</button>
+      </form>
+    </div>
+    <div class="panel"><div class="panel-head"><h2>流水明细</h2><div class="toolbar"><label>分类<select id="filterCategory"></select></label><label>状态<select id="filterState"><option value="">全部</option><option value="draft">草稿</option><option value="posted">已入账</option><option value="void">已作废</option></select></label></div></div>
+      <div class="table-box"><table><thead><tr><th>日期</th><th>分类</th><th>金额</th><th>备注</th><th>状态</th><th>操作</th></tr></thead><tbody id="entriesTable"></tbody></table></div>
+    </div>
+  </section>
+  <section id="budgets" hidden>
+    <div class="panel"><div class="panel-head"><h2>设置当月分类预算</h2></div>
+      <form class="form-grid" id="budgetForm"><label>分类<select id="budgetCategory" required></select></label><label>预算（元）<input id="limit" type="number" min="0.01" step="0.01" required></label><button class="primary">保存预算</button></form>
+    </div>
+    <div class="panel"><div class="panel-head"><h2>添加分类</h2></div>
+      <form class="form-grid" id="categoryForm"><label>分类编号<input id="code" pattern="[a-z][a-z0-9_\-]{0,23}" placeholder="food" required></label><label>名称<input id="categoryName" maxlength="30" placeholder="餐饮" required></label><button>添加分类</button></form>
+      <div id="categoryList" class="muted"></div>
+    </div>
+  </section>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id);
+const labels = {draft: "草稿", posted: "已入账", void: "已作废"};
+const yuan = n => "¥" + (n / 100).toLocaleString("zh-CN", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const cents = value => Math.round(Number(value) * 100);
+const calendar = new Intl.DateTimeFormat("en-CA", {year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());
+const today = ["year", "month", "day"].map(key => calendar.find(item => item.type === key).value).join("-");
+let categories = [], editing = null;
+function node(tag, value, cls) {
+  const el = document.createElement(tag);
+  if (value !== undefined) el.textContent = value;
+  if (cls) el.className = cls;
+  return el;
+}
+async function api(path, method = "GET", data) {
+  const response = await fetch(path, {method, cache:"no-store",
+    headers: {"Content-Type":"application/json"}, body: data === undefined ? undefined : JSON.stringify(data)});
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "请求失败");
+  return result;
+}
+function notice(text, failed = false) {
+  $("status").textContent = text;
+  $("status").classList.toggle("error", failed);
+}
+function handle(fn) {
+  return async event => {
+    event?.preventDefault();
+    try { await fn(); } catch (error) { notice(error.message, true); }
+  };
+}
+function tab(id) {
+  for (const button of document.querySelectorAll("[data-view]")) {
+    const active = button.dataset.view === id;
+    button.setAttribute("aria-pressed", String(active));
+    $(button.dataset.view).hidden = !active;
+  }
+}
+for (const button of document.querySelectorAll("[data-view]")) button.onclick = () => tab(button.dataset.view);
+function setCategories(items) {
+  categories = items;
+  for (const id of ["entryCategory", "budgetCategory", "filterCategory"]) {
+    const previous = $(id).value;
+    const option = node("option", id === "filterCategory" ? "全部分类" : "选择分类");
+    option.value = "";
+    $(id).replaceChildren(option, ...items.map(item => {
+      const choice = node("option", item.name); choice.value = item.code; return choice;
+    }));
+    if (items.some(item => item.code === previous)) $(id).value = previous;
+  }
+  $("categoryList").textContent = items.length ? items.map(item => item.name).join(" · ") : "还没有分类。可先建分类或导入示例。";
+}
+function showReport(data) {
+  $("spent").textContent = yuan(data.spent);
+  const planned = data.categories.filter(row => row.budget !== null);
+  $("remaining").textContent = planned.length ? yuan(planned.reduce((sum, row) => sum + row.remaining, 0)) : "—";
+  $("over").textContent = data.categories.filter(row => row.over).length;
+  $("bars").replaceChildren(...data.categories.map(row => {
+    const line = node("div", undefined, row.over ? "budget-row over" : "budget-row");
+    const track = node("div", undefined, "track");
+    const bar = node("div", undefined, "bar");
+    bar.style.width = (row.budget ? Math.min(100, row.spent / row.budget * 100) : 0) + "%";
+    track.append(bar);
+    line.append(node("strong", row.name), track, node("span", row.budget === null ? yuan(row.spent) + " · 未设置预算" :
+      yuan(row.spent) + " / " + yuan(row.budget) + (row.over ? " · 超额" : ""), "budget-text"));
+    return line;
+  }));
+  if (!data.categories.length) $("bars").append(node("p", "设置分类预算后，使用进度会显示在这里。", "muted"));
+}
+function changeState(id, state) {
+  if (!confirm(state === "posted" ? "确认入账？入账后金额会锁定。" : "确认作废这条已入账记录？")) return;
+  return api("/api/entries/" + id, "PATCH", {state}).then(() => refresh()).then(() => notice(labels[state]));
+}
+function showEntries(items) {
+  $("entriesTable").replaceChildren(...items.map(row => {
+    const tr = node("tr");
+    const tag = node("td");
+    tag.append(node("span", labels[row.state], "state " + row.state));
+    const actions = node("td");
+    if (row.state === "draft") {
+      const edit = node("button", "编辑");
+      edit.onclick = () => {
+        editing = row.id;
+        $("amount").value = (row.amount / 100).toFixed(2);
+        $("entryCategory").value = row.category;
+        $("entryDate").value = row.occurred_on;
+        $("note").value = row.note;
+        $("entryTitle").textContent = "编辑草稿";
+        $("cancelEdit").hidden = false;
+        $("amount").focus();
+      };
+      const post = node("button", "入账");
+      post.onclick = handle(() => changeState(row.id, "posted"));
+      actions.append(edit, post);
+    } else if (row.state === "posted") {
+      const voidEntry = node("button", "作废");
+      voidEntry.onclick = handle(() => changeState(row.id, "void"));
+      actions.append(voidEntry);
+    }
+    const name = categories.find(item => item.code === row.category)?.name || row.category;
+    tr.append(node("td", row.occurred_on), node("td", name), node("td", yuan(row.amount)),
+              node("td", row.note, "note"), tag, actions);
+    return tr;
+  }));
+  if (!items.length) {
+    const tr = node("tr"), td = node("td", "当前筛选条件下没有账目。");
+    td.colSpan = 6;
+    tr.append(td);
+    $("entriesTable").append(tr);
+  }
+}
+async function refresh() {
+  const period = $("period").value;
+  const query = new URLSearchParams({month: period});
+  if ($("filterCategory").value) query.set("category", $("filterCategory").value);
+  if ($("filterState").value) query.set("state", $("filterState").value);
+  const [categoryData, report, list] = await Promise.all([
+    api("/api/categories"), api("/api/report?month=" + encodeURIComponent(period)), api("/api/entries?" + query)]);
+  setCategories(categoryData.items);
+  showReport(report);
+  showEntries(list.items);
+}
+function resetEntry() {
+  editing = null;
+  $("entryForm").reset();
+  $("entryDate").value = $("period").value === today.slice(0, 7) ? today : $("period").value + "-01";
+  $("entryTitle").textContent = "新建账目草稿";
+  $("cancelEdit").hidden = true;
+}
+$("period").value = today.slice(0, 7);
+resetEntry();
+$("cancelEdit").onclick = resetEntry;
+$("period").onchange = handle(async () => { resetEntry(); await refresh(); });
+for (const id of ["filterCategory", "filterState"]) $(id).onchange = handle(refresh);
+$("sample").onclick = handle(async () => {
+  const result = await api("/api/sample", "POST", {month: $("period").value});
+  await refresh();
+  notice(result.created ? "已创建五条示例账目" : "当月示例已导入");
+});
+$("entryForm").onsubmit = handle(async () => {
+  await api(editing ? "/api/entries/" + editing : "/api/entries", editing ? "PATCH" : "POST",
+    {amount: cents($("amount").value), category: $("entryCategory").value, date: $("entryDate").value, note: $("note").value});
+  resetEntry(); await refresh(); notice("草稿已保存");
+});
+$("budgetForm").onsubmit = handle(async () => {
+  await api("/api/budgets", "PUT", {month: $("period").value, category: $("budgetCategory").value, limit: cents($("limit").value)});
+  await refresh(); notice("预算已保存");
+});
+$("categoryForm").onsubmit = handle(async () => {
+  await api("/api/categories", "POST", {code: $("code").value, name: $("categoryName").value});
+  $("categoryForm").reset(); await refresh(); notice("分类已添加");
+});
+$("export").onclick = handle(async () => {
+  const result = await api("/api/export?month=" + encodeURIComponent($("period").value));
+  const url = URL.createObjectURL(new Blob(["\uFEFF", result.content], {type: "text/csv;charset=utf-8"}));
+  const link = node("a");
+  link.href = url; link.download = result.filename; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+try {
+  const config = await api("/api/config");
+  document.title = $("title").textContent = config.title;
+  await refresh();
+} catch (error) { notice(error.message, true); }
+</script>
+</body></html>

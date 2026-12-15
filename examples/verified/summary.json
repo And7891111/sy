@@ -1,0 +1,50 @@
+{
+  "budget": {
+    "idea": "我想做一个个人记账网页",
+    "run_id": "RUN-8c888563a68342f7",
+    "status": "COMPLETED",
+    "resource": "entries",
+    "version_digest": "1a4182cf04aa30e3bc39446927fee3a86b50347d18d0111e61821f0a193e35a4",
+    "boundary": {
+      "before": 201,
+      "after": 422,
+      "acceptance_sha256": "a9c5f9c68b256caba86d627bcc15fc990b33d37ea751d9201837107a7d35d8d8"
+    }
+  },
+  "chat": {
+    "idea": "我想做一个校园聊天工具",
+    "run_id": "RUN-39026d492fc14324",
+    "status": "COMPLETED",
+    "resource": "messages",
+    "version_digest": "dac2e2dccefd160bb261f2703060341b3edd718daaf799bf6eb2dcf52d1e58af"
+  },
+  "ledger": {
+    "idea": "我想做一个有分类预算、月报和作废流程的个人账本",
+    "run_id": "RUN-b5e24540932344e3",
+    "status": "COMPLETED",
+    "resource": "entries",
+    "version_digest": "cfc715cb9987205b0483b8fbc25d78323226d260d5655c2b98eaf12915d74414",
+    "boundary": {
+      "before": 201,
+      "after": 422,
+      "acceptance_sha256": "4ea755bed501a8abb91c1673fa9055c831824dfea6667ed1d1c39a36bdc817ee"
+    }
+  },
+  "ledger-review": {
+    "idea": "我想做一个有分类预算、月报和作废流程的个人账本",
+    "run_id": "RUN-4df151d149bf4309",
+    "status": "COMPLETED",
+    "resource": "entries",
+    "version_digest": "be33ad38bd18c5ffbd527569df8be6738d941999334d27b7588ea7b87e179feb",
+    "review": {
+      "closed": 3,
+      "regression_checks": 18,
+      "changed_files": [
+        "rules.py",
+        "index.html",
+        "DESIGN.md"
+      ],
+      "rerun_tasks": 0
+    }
+  }
+}

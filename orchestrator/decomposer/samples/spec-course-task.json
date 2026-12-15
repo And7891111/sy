@@ -1,0 +1,39 @@
+{
+  "spec_id": "SPEC-COURSE-001",
+  "title": "课程任务管理示例",
+  "description": "课程任务的串行依赖加屏障：发布任务、学生提交、教师评分、成绩发布。",
+  "stages": [
+    {
+      "stage_id": "S-01",
+      "name": "发布课程任务",
+      "role": "teacher",
+      "deliverable": "任务说明",
+      "depends_on": [],
+      "priority": 100
+    },
+    {
+      "stage_id": "S-02",
+      "name": "学生提交作业",
+      "role": "student",
+      "deliverable": "作业文件",
+      "depends_on": ["S-01"],
+      "priority": 100
+    },
+    {
+      "stage_id": "S-03",
+      "name": "教师评分",
+      "role": "teacher",
+      "deliverable": "评分表",
+      "depends_on": ["S-02"],
+      "priority": 100
+    },
+    {
+      "stage_id": "S-04",
+      "name": "成绩发布",
+      "role": "registrar",
+      "deliverable": "成绩单",
+      "depends_on": ["S-03"],
+      "priority": 100
+    }
+  ]
+}

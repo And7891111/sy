@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>项目原型</title>
+<style>
+  *{box-sizing:border-box}body{margin:0;background:#edf2ee;color:#172d26;font:16px system-ui,sans-serif}main{width:min(780px,94vw);margin:6vh auto;background:#fff;border:1px solid #cddad1;padding:clamp(16px,5vw,45px);border-radius:16px}h1{margin-top:0}label{display:grid;gap:5px;margin:12px 0}input:not([type=checkbox]){padding:8px;border:1px solid #a8bfb0;border-radius:7px;width:100%}button{background:#135943;color:#fff;border:0;border-radius:7px;padding:10px 13px;cursor:pointer;margin:3px}pre{min-height:50px;padding:15px;background:#f1f7f2;border-radius:7px;white-space:pre-wrap;overflow-wrap:anywhere}#path{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:18px 0}#path span{padding:15px 0;text-align:center;background:#e4eef5;border-radius:8px;font-size:24px}#path .player{background:#d5eccd}small{color:#496158}
+</style>
+<main>
+  <h1 id="title">项目原型</h1>
+  <small id="caption"></small>
+  <section id="game" hidden>
+    <div id="path" aria-label="雪径"></div>
+    <p id="oil" aria-live="polite"></p>
+    <button data-move="-1">向左</button><button data-move="1">向右</button><button data-move="0">原地等待</button>
+    <button id="reset">重新开局</button>
+  </section>
+  <section id="records" hidden>
+    <form id="form"></form>
+    <button id="list">刷新列表</button>
+    <pre id="result" aria-label="接口返回"></pre>
+  </section>
+  <p id="status" role="status"></p>
+</main>
+<script type="module">
+const byId = id => document.getElementById(id);
+async function request(path, method = "GET", data) {
+  const reply = await fetch(path, {method, headers: {"Content-Type": "application/json"},
+    body: data === undefined ? undefined : JSON.stringify(data)});
+  const result = await reply.json();
+  if (!reply.ok) throw new Error(result.error || reply.statusText);
+  return result;
+}
+const safe = handler => async event => {
+  byId("status").textContent = "";
+  try { await handler(event); } catch (error) { byId("status").textContent = error.message; }
+};
+try {
+  const config = await request("/api/config");
+  document.title = byId("title").textContent = config.title;
+  if (config.mode === "game") {
+    byId("caption").textContent = "沿雪径移动。每次行动消耗一格灯油。";
+    byId("game").hidden = false;
+    const update = state => {
+      byId("oil").textContent = `灯油 ${state.oil} / 3 · ${state.state === "ended" ? "回合结束" : "巡夜中"}`;
+      byId("path").replaceChildren(...Array.from({length: 5}, (_, index) => {
+        const tile = document.createElement("span");
+        tile.textContent = index === state.position ? "◉" : "·";
+        tile.classList.toggle("player", index === state.position);
+        return tile;
+      }));
+    };
+    for (const button of document.querySelectorAll("[data-move]")) button.onclick = safe(async () =>
+      update(await request("/api/move", "POST", {move: Number(button.dataset.move)})));
+    byId("reset").onclick = safe(async () => update(await request("/api/reset", "POST", {})));
+    update(await request("/api/state"));
+  } else {
+    const base = "/api/" + config.resource;
+    const fields = {chat: [["id","消息 ID"],["room","会话"],["time","发送序号","number"],["text","消息"]],
+      community: [["id","帖子 ID"],["title","标题"],["published","公开","checkbox"]],
+      crud: [["id","记录 ID"],["value","记录内容"]]}[config.mode];
+    const form = byId("form");
+    const showList = async () => { byId("result").textContent = JSON.stringify(await request(base), null, 2); };
+    for (const [name, title, type] of fields) {
+      const label = document.createElement("label");
+      label.textContent = title;
+      const input = document.createElement("input");
+      input.name = name;
+      input.type = type || "text";
+      input.required = ["id", "room", "time"].includes(name);
+      if (type === "number") input.value = "1";
+      label.append(input);
+      form.append(label);
+    }
+    const save = document.createElement("button");
+    save.textContent = config.mode === "chat" ? "发送" : "保存";
+    form.append(save);
+    form.onsubmit = safe(async event => {
+      event.preventDefault();
+      const data = Object.fromEntries(fields.map(([name,,type]) => {
+        const input = form.elements.namedItem(name);
+        return [name, type === "checkbox" ? input.checked : type === "number" ? Number(input.value) : input.value];
+      }));
+      await request(base, "POST", data);
+      await showList();
+      byId("status").textContent = "已保存";
+    });
+    if (config.mode !== "chat") {
+      const action = document.createElement("button");
+      action.type = "button";
+      action.textContent = config.mode === "community" ? "收藏当前帖子" : "删除当前记录";
+      action.onclick = safe(async () => {
+        const id = form.elements.namedItem("id").value;
+        if (!id) throw new Error("请先输入记录 ID");
+        if (config.mode === "community") {
+          const result = await request("/api/favorites", "POST", {post: id, user: "demo"});
+          byId("status").textContent = "收藏人数 " + result.count;
+        } else {
+          await request(base + "/" + encodeURIComponent(id), "DELETE");
+          await showList();
+          byId("status").textContent = "记录已删除";
+        }
+      });
+      form.append(action);
+    }
+    byId("caption").textContent = base;
+    byId("records").hidden = false;
+    byId("list").onclick = safe(showList);
+    await showList();
+  }
+} catch (error) {
+  byId("status").textContent = error.message;
+}
+</script>
+</html>

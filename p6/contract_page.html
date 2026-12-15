@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>项目应用</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf2f7;color:#162940;font:15px/1.5 system-ui,sans-serif}main{max-width:850px;margin:5vh auto;padding:20px}h1{margin:0 0 18px}.panel{padding:18px;background:white;border:1px solid #d4dfeb;border-radius:12px;margin:12px 0}form{display:flex;flex-wrap:wrap;gap:10px;align-items:end}label{display:grid;gap:4px;flex:1}input,button{font:inherit;border:1px solid #c5d4e4;padding:7px 10px;border-radius:6px}button{background:#1b5685;color:#fff;cursor:pointer}table{border-collapse:collapse;width:100%;margin-top:10px}td,th{text-align:left;border-bottom:1px solid #e0e8ef;padding:7px;overflow-wrap:anywhere}.message{color:#315f7f}.error{color:#963725}@media(max-width:560px){form{display:grid}}
+</style></head>
+<body><main><h1 id="title">项目应用</h1><section class="panel"><form id="entry"></form><p id="status" role="status"></p></section>
+<section class="panel"><h2>记录</h2><form id="query"></form><p id="total"></p><table id="records"></table></section></main>
+<script type="module">
+const el = id => document.getElementById(id);
+async function request(path, options) {
+  const response = await fetch(path, options);
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || String(response.status));
+  return body;
+}
+function node(tag, text) {
+  const result = document.createElement(tag);
+  if (text !== undefined) result.textContent = text;
+  return result;
+}
+function status(text, error = false) {
+  el("status").textContent = text;
+  el("status").className = error ? "error" : "message";
+}
+try {
+  const config = await request("/api/config");
+  document.title = el("title").textContent = config.title;
+  const entry = el("entry");
+  const fields = config.fields.map(field => {
+    const label = node("label", field.label);
+    const input = node("input");
+    input.type = field.type === "integer" ? "number" : "text";
+    input.required = true;
+    label.append(input);
+    entry.append(label);
+    return [field, input];
+  });
+  entry.append(node("button", "保存"));
+  const filter = node("input");
+  if (config.read === "filter") {
+    const label = node("label", config.fields.find(field => field.name === config.by).label);
+    label.append(filter);
+    el("query").append(label, node("button", "筛选"));
+  }
+  const endpoint = "/api/" + config.resource;
+  async function refresh() {
+    const query = filter.value ? "?filter=" + encodeURIComponent(filter.value) : "";
+    const data = await request(endpoint + query);
+    const head = node("tr");
+    head.append(...fields.map(([field]) => node("th", field.label)));
+    const rows = data.items.map(item => {
+      const line = node("tr");
+      line.append(...fields.map(([field]) => node("td", item[field.name])));
+      return line;
+    });
+    el("total").textContent = data.total === undefined ? "" : "汇总 " + data.total;
+    el("records").replaceChildren(head, ...rows);
+  }
+  el("query").onsubmit = event => {
+    event.preventDefault();
+    refresh().catch(error => status(error.message, true));
+  };
+  entry.onsubmit = async event => {
+    event.preventDefault();
+    try {
+      const data = Object.fromEntries(fields.map(([field, input]) =>
+        [field.name, field.type === "integer" ? Number(input.value) : input.value]));
+      await request(endpoint, {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(data)});
+      entry.reset();
+      await refresh();
+      status("已保存");
+    } catch (error) { status(error.message, true); }
+  };
+  await refresh();
+} catch (error) {
+  status(error.message, true);
+}
+</script></body></html>

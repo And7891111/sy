@@ -1,0 +1,131 @@
+{
+  "spec_id": "SPEC-COMMUNITY-001",
+  "template_id": "TPL-SE-WORKFLOW",
+  "title": "内容社区工作流",
+  "description": "作者提交内容，经过素材校验、并行审核、修订与发布，读者可对已发布内容进行反馈并进入仲裁。",
+  "requirements": [
+    {
+      "requirement_id": "REQ-COMMUNITY-001",
+      "title": "提交内容并校验素材",
+      "acceptance_ids": ["AC-COMMUNITY-001-01"],
+      "description": "标题、正文与素材引用完整。",
+      "priority": 10,
+      "source_refs": ["prd:PRD-COMMUNITY-001", "proposal:ux"]
+    },
+    {
+      "requirement_id": "REQ-COMMUNITY-002",
+      "title": "规范与安全并行审核",
+      "acceptance_ids": ["AC-COMMUNITY-002-01", "AC-COMMUNITY-002-02"],
+      "description": "规范、逻辑与安全视角独立给出结论。",
+      "priority": 20,
+      "source_refs": ["proposal:tester", "proposal:architect"]
+    },
+    {
+      "requirement_id": "REQ-COMMUNITY-003",
+      "title": "有限返工与修订",
+      "acceptance_ids": ["AC-COMMUNITY-003-01"],
+      "description": "退回有唯一入口且最多两轮。",
+      "priority": 30,
+      "source_refs": ["proposal:developer"]
+    },
+    {
+      "requirement_id": "REQ-COMMUNITY-004",
+      "title": "发布与读者反馈仲裁",
+      "acceptance_ids": ["AC-COMMUNITY-004-01"],
+      "description": "发布版本可回查，读者反馈可被处理。",
+      "priority": 40,
+      "source_refs": ["proposal:pm", "proposal:ux"]
+    }
+  ],
+  "stages": [
+    {
+      "stage_id": "S-01",
+      "name": "提交内容与素材校验",
+      "role": "author",
+      "deliverable": "标准化内容包",
+      "depends_on": [],
+      "priority": 10,
+      "acceptance_criteria": ["标题与正文非空", "素材引用可访问"],
+      "requirement_ids": ["REQ-COMMUNITY-001"],
+      "acceptance_ids": ["AC-COMMUNITY-001-01"],
+      "test_ids": ["TEST-COMMUNITY-SUBMIT"],
+      "source_refs": ["prd:PRD-COMMUNITY-001"],
+      "wbs_id": "WBS-COMMUNITY-REQ-001"
+    },
+    {
+      "stage_id": "S-02",
+      "name": "内容规范审核",
+      "role": "style-reviewer",
+      "deliverable": "规范审核结论",
+      "depends_on": ["S-01"],
+      "priority": 20,
+      "acceptance_criteria": ["结论包含具体条款"],
+      "requirement_ids": ["REQ-COMMUNITY-002"],
+      "acceptance_ids": ["AC-COMMUNITY-002-01"],
+      "test_ids": ["TEST-COMMUNITY-STYLE"],
+      "source_refs": ["prd:PRD-COMMUNITY-001"],
+      "wbs_id": "WBS-COMMUNITY-REQ-002-A"
+    },
+    {
+      "stage_id": "S-03",
+      "name": "内容安全审核",
+      "role": "security-reviewer",
+      "deliverable": "安全审核结论",
+      "depends_on": ["S-01"],
+      "priority": 20,
+      "acceptance_criteria": ["风险等级与证据齐全"],
+      "requirement_ids": ["REQ-COMMUNITY-002"],
+      "acceptance_ids": ["AC-COMMUNITY-002-02"],
+      "test_ids": ["TEST-COMMUNITY-SECURITY"],
+      "source_refs": ["prd:PRD-COMMUNITY-001"],
+      "wbs_id": "WBS-COMMUNITY-REQ-002-B"
+    },
+    {
+      "stage_id": "S-04",
+      "name": "按审核结论修订",
+      "role": "developer",
+      "deliverable": "修订后内容",
+      "depends_on": ["S-02", "S-03"],
+      "priority": 30,
+      "acceptance_criteria": ["每条退回意见有处理记录", "返工不超过两轮"],
+      "requirement_ids": ["REQ-COMMUNITY-003"],
+      "acceptance_ids": ["AC-COMMUNITY-003-01"],
+      "test_ids": ["TEST-COMMUNITY-REWORK"],
+      "source_refs": ["prd:PRD-COMMUNITY-001"],
+      "wbs_id": "WBS-COMMUNITY-REQ-003"
+    },
+    {
+      "stage_id": "S-05",
+      "name": "发布内容并记录版本",
+      "role": "publisher",
+      "deliverable": "已发布内容与版本号",
+      "depends_on": ["S-04"],
+      "priority": 40,
+      "acceptance_criteria": ["发布版本可回查", "内容与审核结论一致"],
+      "requirement_ids": ["REQ-COMMUNITY-004"],
+      "acceptance_ids": ["AC-COMMUNITY-004-01"],
+      "test_ids": ["TEST-COMMUNITY-PUBLISH"],
+      "source_refs": ["prd:PRD-COMMUNITY-001"],
+      "wbs_id": "WBS-COMMUNITY-REQ-004"
+    },
+    {
+      "stage_id": "S-06",
+      "name": "读者反馈仲裁与交付",
+      "role": "reviewer",
+      "deliverable": "反馈处理结论与审计报告",
+      "depends_on": ["S-05"],
+      "priority": 50,
+      "acceptance_criteria": ["反馈关联到发布版本", "最终结论关联全部验收编号"],
+      "requirement_ids": ["REQ-COMMUNITY-001", "REQ-COMMUNITY-002", "REQ-COMMUNITY-003", "REQ-COMMUNITY-004"],
+      "acceptance_ids": ["AC-COMMUNITY-001-01", "AC-COMMUNITY-002-01", "AC-COMMUNITY-002-02", "AC-COMMUNITY-003-01", "AC-COMMUNITY-004-01"],
+      "test_ids": ["TEST-COMMUNITY-AUDIT"],
+      "source_refs": ["prd:PRD-COMMUNITY-001"],
+      "wbs_id": "WBS-COMMUNITY-AUDIT"
+    }
+  ],
+  "context": {
+    "template_id": "TPL-SE-WORKFLOW",
+    "prd_id": "PRD-COMMUNITY-001",
+    "prd_version": "1.0"
+  }
+}

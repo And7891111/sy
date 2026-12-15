@@ -1,0 +1,949 @@
+{
+  "approved_at": "2026-12-15T00:48:01.992155+00:00",
+  "approved_by": "需求验收",
+  "clarification": "零金额必须拒绝",
+  "consensus": {
+    "decisions": [
+      "草稿能编辑，入账后锁定金额，作废可追踪",
+      "先实现「管理草稿、入账和作废」的最小版本",
+      "操作完成后给出结果与下一步「创建分类并设置月度预算」"
+    ],
+    "open_questions": [
+      "目标用户与一期边界由需求确认人确认，未确认的扩展留待下一版。"
+    ],
+    "requirements": [
+      {
+        "acceptance": "草稿能编辑，入账后锁定金额，作废可追踪",
+        "title": "管理草稿、入账和作废"
+      },
+      {
+        "acceptance": "分类编号唯一，同一分类每月一条预算",
+        "title": "创建分类并设置月度预算"
+      },
+      {
+        "acceptance": "草稿和作废不计入，超预算时展示差额",
+        "title": "查看月报和超预算预警"
+      },
+      {
+        "acceptance": "按月导出已入账记录，保留日期、分类、金额和备注",
+        "title": "导出 CSV"
+      }
+    ],
+    "title": "我想做一个有分类预算、月报和作废流程的个人账本"
+  },
+  "contract": {
+    "resource": "entries",
+    "fields": [
+      {
+        "name": "amount",
+        "type": "integer",
+        "label": "金额（分）",
+        "minimum": 1
+      },
+      {
+        "name": "category",
+        "type": "text",
+        "label": "类别",
+        "minimum": 1
+      }
+    ],
+    "read": "sum",
+    "by": "amount",
+    "requirement_ids": [
+      "FR-1",
+      "FR-2",
+      "FR-3",
+      "FR-4"
+    ],
+    "profile": "ledger"
+  },
+  "created_at": "2026-12-15T00:48:01.905871+00:00",
+  "critiques": [
+    {
+      "author": "tester",
+      "concern": "「管理草稿、入账和作废」缺少可观察的通过条件",
+      "suggestion": "草稿能编辑，入账后锁定金额，作废可追踪",
+      "target": "pm"
+    },
+    {
+      "author": "developer",
+      "concern": "「为「管理草稿、入账和作废」定义校验与结果契约」可能同时改动多个模块",
+      "suggestion": "先实现「管理草稿、入账和作废」的最小版本",
+      "target": "architect"
+    },
+    {
+      "author": "ux",
+      "concern": "「先实现「管理草稿、入账和作废」的最小版本」完成后，使用者需要知道结果在哪里",
+      "suggestion": "操作完成后给出结果与下一步「创建分类并设置月度预算」",
+      "target": "developer"
+    }
+  ],
+  "design": {
+    "acceptance_mappings": [
+      {
+        "acceptance_id": "AC-1",
+        "evidence": "test://FR-1/AC-1",
+        "interface_ids": [
+          "API-FR-1"
+        ],
+        "module_ids": [
+          "MOD-FR-1"
+        ],
+        "requirement_id": "FR-1"
+      },
+      {
+        "acceptance_id": "AC-2",
+        "evidence": "test://FR-2/AC-2",
+        "interface_ids": [
+          "API-FR-2"
+        ],
+        "module_ids": [
+          "MOD-FR-2"
+        ],
+        "requirement_id": "FR-2"
+      },
+      {
+        "acceptance_id": "AC-3",
+        "evidence": "test://FR-3/AC-3",
+        "interface_ids": [
+          "API-FR-3"
+        ],
+        "module_ids": [
+          "MOD-FR-3"
+        ],
+        "requirement_id": "FR-3"
+      },
+      {
+        "acceptance_id": "AC-4",
+        "evidence": "test://FR-4/AC-4",
+        "interface_ids": [
+          "API-FR-4"
+        ],
+        "module_ids": [
+          "MOD-FR-4"
+        ],
+        "requirement_id": "FR-4"
+      }
+    ],
+    "change_notes": [],
+    "created_at": "2026-12-15T00:48:01.992155+00:00",
+    "design_id": "DS-PRD-SPEC-IDEA-2a621d32004e4066",
+    "interfaces": [
+      {
+        "contract": "request/response JSON for FR-1",
+        "depends_on": [],
+        "interface_id": "API-FR-1",
+        "module_id": "MOD-FR-1",
+        "name": "管理草稿、入账和作废接口"
+      },
+      {
+        "contract": "request/response JSON for FR-2",
+        "depends_on": [
+          "MOD-FR-1"
+        ],
+        "interface_id": "API-FR-2",
+        "module_id": "MOD-FR-2",
+        "name": "创建分类并设置月度预算接口"
+      },
+      {
+        "contract": "request/response JSON for FR-3",
+        "depends_on": [
+          "MOD-FR-2"
+        ],
+        "interface_id": "API-FR-3",
+        "module_id": "MOD-FR-3",
+        "name": "查看月报和超预算预警接口"
+      },
+      {
+        "contract": "request/response JSON for FR-4",
+        "depends_on": [
+          "MOD-FR-3"
+        ],
+        "interface_id": "API-FR-4",
+        "module_id": "MOD-FR-4",
+        "name": "导出 CSV接口"
+      }
+    ],
+    "modules": [
+      {
+        "depends_on": [],
+        "file_scope": [
+          "orchestrator/features/fr_1.py"
+        ],
+        "module_id": "MOD-FR-1",
+        "name": "管理草稿、入账和作废",
+        "responsibility": "草稿能编辑，入账后锁定金额，作废可追踪"
+      },
+      {
+        "depends_on": [
+          "MOD-FR-1"
+        ],
+        "file_scope": [
+          "orchestrator/features/fr_2.py"
+        ],
+        "module_id": "MOD-FR-2",
+        "name": "创建分类并设置月度预算",
+        "responsibility": "分类编号唯一，同一分类每月一条预算"
+      },
+      {
+        "depends_on": [
+          "MOD-FR-2"
+        ],
+        "file_scope": [
+          "orchestrator/features/fr_3.py"
+        ],
+        "module_id": "MOD-FR-3",
+        "name": "查看月报和超预算预警",
+        "responsibility": "草稿和作废不计入，超预算时展示差额"
+      },
+      {
+        "depends_on": [
+          "MOD-FR-3"
+        ],
+        "file_scope": [
+          "orchestrator/features/fr_4.py"
+        ],
+        "module_id": "MOD-FR-4",
+        "name": "导出 CSV",
+        "responsibility": "按月导出已入账记录，保留日期、分类、金额和备注"
+      }
+    ],
+    "prd_id": "PRD-SPEC-IDEA-2a621d32004e4066",
+    "prd_version": "1.0",
+    "revision_no": 1,
+    "status": "CONFIRMED",
+    "title": "我想做一个有分类预算、月报和作废流程的个人账本 Design Spec",
+    "version": "1.0-r1",
+    "reviewed_contract": {
+      "resource": "entries",
+      "fields": [
+        {
+          "name": "amount",
+          "type": "integer",
+          "label": "金额（分）",
+          "minimum": 1
+        },
+        {
+          "name": "category",
+          "type": "text",
+          "label": "类别",
+          "minimum": 1
+        }
+      ],
+      "read": "sum",
+      "by": "amount",
+      "requirement_ids": [
+        "FR-1",
+        "FR-2",
+        "FR-3",
+        "FR-4"
+      ],
+      "profile": "ledger"
+    },
+    "decision": {
+      "operator": "设计验收",
+      "confirmed_at": "2026-12-15T00:48:02.003022+00:00",
+      "automated": [
+        "FR-1",
+        "FR-2",
+        "FR-3",
+        "FR-4"
+      ],
+      "deferred": []
+    }
+  },
+  "id": "IDEA-2a621d32004e4066",
+  "idea": "我想做一个有分类预算、月报和作废流程的个人账本",
+  "mode": "local",
+  "prd": {
+    "decisions": [
+      "草稿能编辑，入账后锁定金额，作废可追踪",
+      "先实现「管理草稿、入账和作废」的最小版本",
+      "操作完成后给出结果与下一步「创建分类并设置月度预算」"
+    ],
+    "id": "PRD-SPEC-IDEA-2a621d32004e4066",
+    "idea": "我想做一个有分类预算、月报和作废流程的个人账本",
+    "open_questions": [
+      "目标用户与一期边界由需求确认人确认，未确认的扩展留待下一版。"
+    ],
+    "requirements": [
+      {
+        "acceptance_ids": [
+          "AC-1"
+        ],
+        "description": "草稿能编辑，入账后锁定金额，作废可追踪",
+        "requirement_id": "FR-1",
+        "source_refs": [
+          "IDEA-2a621d32004e4066"
+        ],
+        "title": "管理草稿、入账和作废"
+      },
+      {
+        "acceptance_ids": [
+          "AC-2"
+        ],
+        "description": "分类编号唯一，同一分类每月一条预算",
+        "requirement_id": "FR-2",
+        "source_refs": [
+          "IDEA-2a621d32004e4066"
+        ],
+        "title": "创建分类并设置月度预算"
+      },
+      {
+        "acceptance_ids": [
+          "AC-3"
+        ],
+        "description": "草稿和作废不计入，超预算时展示差额",
+        "requirement_id": "FR-3",
+        "source_refs": [
+          "IDEA-2a621d32004e4066"
+        ],
+        "title": "查看月报和超预算预警"
+      },
+      {
+        "acceptance_ids": [
+          "AC-4"
+        ],
+        "description": "按月导出已入账记录，保留日期、分类、金额和备注",
+        "requirement_id": "FR-4",
+        "source_refs": [
+          "IDEA-2a621d32004e4066"
+        ],
+        "title": "导出 CSV"
+      }
+    ],
+    "title": "我想做一个有分类预算、月报和作废流程的个人账本",
+    "version": "1.0"
+  },
+  "proposals": [
+    {
+      "points": [
+        "管理草稿、入账和作废",
+        "创建分类并设置月度预算",
+        "查看月报和超预算预警",
+        "导出 CSV"
+      ],
+      "role": "pm"
+    },
+    {
+      "points": [
+        "为「管理草稿、入账和作废」定义校验与结果契约",
+        "明确「创建分类并设置月度预算」读取哪些数据"
+      ],
+      "role": "architect"
+    },
+    {
+      "points": [
+        "先实现「管理草稿、入账和作废」的最小版本",
+        "完成后再把结果接到「创建分类并设置月度预算」"
+      ],
+      "role": "developer"
+    },
+    {
+      "points": [
+        "草稿能编辑，入账后锁定金额，作废可追踪",
+        "分类编号唯一，同一分类每月一条预算",
+        "草稿和作废不计入，超预算时展示差额",
+        "按月导出已入账记录，保留日期、分类、金额和备注"
+      ],
+      "role": "tester"
+    },
+    {
+      "points": [
+        "将「管理草稿、入账和作废」放在首屏入口",
+        "操作完成后给出结果与下一步「创建分类并设置月度预算」"
+      ],
+      "role": "ux"
+    }
+  ],
+  "revision": 1,
+  "status": "APPROVED",
+  "spec": {
+    "context": {
+      "accepted_by": "需求验收",
+      "design_id": "DS-PRD-SPEC-IDEA-2a621d32004e4066",
+      "design_version": "1.0-r1",
+      "discussion_id": "IDEA-2a621d32004e4066",
+      "discussion_mode": "local",
+      "discussion_revision": "1",
+      "idea": "我想做一个有分类预算、月报和作废流程的个人账本",
+      "interface_contracts": "GET/POST /api/categories 分类\nPUT /api/budgets 分类月预算\nGET/POST /api/entries 查询与草稿\nPATCH /api/entries/{id} 编辑或变更状态\nGET /api/report 月报\nGET /api/export 导出\nSQLite 持久化",
+      "prd_version": "1.0",
+      "engineering_contract": "{\"by\":\"amount\",\"fields\":[{\"label\":\"金额（分）\",\"minimum\":1,\"name\":\"amount\",\"type\":\"integer\"},{\"label\":\"类别\",\"minimum\":1,\"name\":\"category\",\"type\":\"text\"}],\"profile\":\"ledger\",\"read\":\"sum\",\"requirement_ids\":[\"FR-1\",\"FR-2\",\"FR-3\",\"FR-4\"],\"resource\":\"entries\"}",
+      "design_reviewer": "设计验收",
+      "clarification": "零金额必须拒绝",
+      "deferred_requirements": ""
+    },
+    "description": "管理草稿、入账和作废；创建分类并设置月度预算；查看月报和超预算预警；导出 CSV",
+    "requirements": [
+      {
+        "acceptance_ids": [
+          "AC-REFERENCE",
+          "AC-DATE",
+          "AC-WRITE",
+          "AC-BOUNDARY",
+          "AC-EDIT",
+          "AC-POST",
+          "AC-DOUBLE-POST",
+          "AC-POSTED-LOCK",
+          "AC-VOID"
+        ],
+        "description": "草稿能编辑，入账后锁定金额，作废可追踪",
+        "requirement_id": "FR-1",
+        "source_refs": [
+          "IDEA-2a621d32004e4066"
+        ],
+        "title": "管理草稿、入账和作废"
+      },
+      {
+        "acceptance_ids": [
+          "AC-CATEGORY",
+          "AC-CATEGORY-UNIQUE",
+          "AC-BUDGET"
+        ],
+        "description": "分类编号唯一，同一分类每月一条预算",
+        "requirement_id": "FR-2",
+        "source_refs": [
+          "IDEA-2a621d32004e4066"
+        ],
+        "title": "创建分类并设置月度预算"
+      },
+      {
+        "acceptance_ids": [
+          "AC-DRAFT-EXCLUDED",
+          "AC-OVER-BUDGET",
+          "AC-VOID-RECALCULATE"
+        ],
+        "description": "草稿和作废不计入，超预算时展示差额",
+        "requirement_id": "FR-3",
+        "source_refs": [
+          "IDEA-2a621d32004e4066"
+        ],
+        "title": "查看月报和超预算预警"
+      },
+      {
+        "acceptance_ids": [
+          "AC-EXPORT"
+        ],
+        "description": "按月导出已入账记录，保留日期、分类、金额和备注",
+        "requirement_id": "FR-4",
+        "source_refs": [
+          "IDEA-2a621d32004e4066"
+        ],
+        "title": "导出 CSV"
+      }
+    ],
+    "spec_id": "SPEC-IDEA-2a621d32004e4066",
+    "stages": [
+      {
+        "acceptance_criteria": [
+          "草稿能编辑，入账后锁定金额，作废可追踪"
+        ],
+        "acceptance_ids": [
+          "AC-REFERENCE",
+          "AC-DATE",
+          "AC-WRITE",
+          "AC-BOUNDARY",
+          "AC-EDIT",
+          "AC-POST",
+          "AC-DOUBLE-POST",
+          "AC-POSTED-LOCK",
+          "AC-VOID"
+        ],
+        "deliverable": "管理草稿、入账和作废 · 实现方案",
+        "depends_on": [],
+        "name": "管理草稿、入账和作废",
+        "requirement_ids": [
+          "FR-1"
+        ],
+        "role": "developer",
+        "source_refs": [
+          "IDEA-2a621d32004e4066"
+        ],
+        "stage_id": "S-1",
+        "test_ids": [
+          "AC-REFERENCE",
+          "AC-DATE",
+          "AC-WRITE",
+          "AC-BOUNDARY",
+          "AC-EDIT",
+          "AC-POST",
+          "AC-DOUBLE-POST",
+          "AC-POSTED-LOCK",
+          "AC-VOID"
+        ]
+      },
+      {
+        "acceptance_criteria": [
+          "分类编号唯一，同一分类每月一条预算"
+        ],
+        "acceptance_ids": [
+          "AC-CATEGORY",
+          "AC-CATEGORY-UNIQUE",
+          "AC-BUDGET"
+        ],
+        "deliverable": "创建分类并设置月度预算 · 实现方案",
+        "depends_on": [],
+        "name": "创建分类并设置月度预算",
+        "requirement_ids": [
+          "FR-2"
+        ],
+        "role": "developer",
+        "source_refs": [
+          "IDEA-2a621d32004e4066"
+        ],
+        "stage_id": "S-2",
+        "test_ids": [
+          "AC-CATEGORY",
+          "AC-CATEGORY-UNIQUE",
+          "AC-BUDGET"
+        ]
+      },
+      {
+        "acceptance_criteria": [
+          "草稿和作废不计入，超预算时展示差额"
+        ],
+        "acceptance_ids": [
+          "AC-DRAFT-EXCLUDED",
+          "AC-OVER-BUDGET",
+          "AC-VOID-RECALCULATE"
+        ],
+        "deliverable": "查看月报和超预算预警 · 实现方案",
+        "depends_on": [],
+        "name": "查看月报和超预算预警",
+        "requirement_ids": [
+          "FR-3"
+        ],
+        "role": "developer",
+        "source_refs": [
+          "IDEA-2a621d32004e4066"
+        ],
+        "stage_id": "S-3",
+        "test_ids": [
+          "AC-DRAFT-EXCLUDED",
+          "AC-OVER-BUDGET",
+          "AC-VOID-RECALCULATE"
+        ]
+      },
+      {
+        "acceptance_criteria": [
+          "按月导出已入账记录，保留日期、分类、金额和备注"
+        ],
+        "acceptance_ids": [
+          "AC-EXPORT"
+        ],
+        "deliverable": "导出 CSV · 实现方案",
+        "depends_on": [],
+        "name": "导出 CSV",
+        "requirement_ids": [
+          "FR-4"
+        ],
+        "role": "developer",
+        "source_refs": [
+          "IDEA-2a621d32004e4066"
+        ],
+        "stage_id": "S-4",
+        "test_ids": [
+          "AC-EXPORT"
+        ]
+      },
+      {
+        "acceptance_ids": [
+          "AC-CATEGORY",
+          "AC-CATEGORY-UNIQUE",
+          "AC-BUDGET",
+          "AC-REFERENCE",
+          "AC-DATE",
+          "AC-WRITE",
+          "AC-BOUNDARY",
+          "AC-EDIT",
+          "AC-DRAFT-EXCLUDED",
+          "AC-POST",
+          "AC-DOUBLE-POST",
+          "AC-POSTED-LOCK",
+          "AC-OVER-BUDGET",
+          "AC-EXPORT",
+          "AC-VOID",
+          "AC-VOID-RECALCULATE"
+        ],
+        "deliverable": "需求覆盖报告",
+        "depends_on": [
+          "S-1",
+          "S-2",
+          "S-3",
+          "S-4"
+        ],
+        "name": "核对交付证据",
+        "requirement_ids": [
+          "FR-1",
+          "FR-2",
+          "FR-3",
+          "FR-4"
+        ],
+        "role": "tester",
+        "stage_id": "S-QA",
+        "test_ids": [
+          "AC-CATEGORY",
+          "AC-CATEGORY-UNIQUE",
+          "AC-BUDGET",
+          "AC-REFERENCE",
+          "AC-DATE",
+          "AC-WRITE",
+          "AC-BOUNDARY",
+          "AC-EDIT",
+          "AC-DRAFT-EXCLUDED",
+          "AC-POST",
+          "AC-DOUBLE-POST",
+          "AC-POSTED-LOCK",
+          "AC-OVER-BUDGET",
+          "AC-EXPORT",
+          "AC-VOID",
+          "AC-VOID-RECALCULATE"
+        ]
+      },
+      {
+        "acceptance_ids": [
+          "AC-CATEGORY",
+          "AC-CATEGORY-UNIQUE",
+          "AC-BUDGET",
+          "AC-REFERENCE",
+          "AC-DATE",
+          "AC-WRITE",
+          "AC-BOUNDARY",
+          "AC-EDIT",
+          "AC-DRAFT-EXCLUDED",
+          "AC-POST",
+          "AC-DOUBLE-POST",
+          "AC-POSTED-LOCK",
+          "AC-OVER-BUDGET",
+          "AC-EXPORT",
+          "AC-VOID",
+          "AC-VOID-RECALCULATE"
+        ],
+        "deliverable": "交付记录",
+        "depends_on": [
+          "S-QA"
+        ],
+        "name": "验收签收",
+        "requirement_ids": [
+          "FR-1",
+          "FR-2",
+          "FR-3",
+          "FR-4"
+        ],
+        "role": "reviewer",
+        "stage_id": "S-REVIEW",
+        "test_ids": [
+          "AC-CATEGORY",
+          "AC-CATEGORY-UNIQUE",
+          "AC-BUDGET",
+          "AC-REFERENCE",
+          "AC-DATE",
+          "AC-WRITE",
+          "AC-BOUNDARY",
+          "AC-EDIT",
+          "AC-DRAFT-EXCLUDED",
+          "AC-POST",
+          "AC-DOUBLE-POST",
+          "AC-POSTED-LOCK",
+          "AC-OVER-BUDGET",
+          "AC-EXPORT",
+          "AC-VOID",
+          "AC-VOID-RECALCULATE"
+        ]
+      }
+    ],
+    "template_id": "TPL-GENERAL",
+    "title": "我想做一个有分类预算、月报和作废流程的个人账本"
+  },
+  "test_plan": [
+    {
+      "id": "AC-CATEGORY",
+      "requirement_id": "FR-2",
+      "step": "建立预算分类",
+      "method": "POST",
+      "route": "/api/categories",
+      "expected_status": 201,
+      "expected": {
+        "code": "food",
+        "name": "餐饮"
+      },
+      "body": {
+        "code": "food",
+        "name": "餐饮"
+      },
+      "reopen": false
+    },
+    {
+      "id": "AC-CATEGORY-UNIQUE",
+      "requirement_id": "FR-2",
+      "step": "重复分类冲突",
+      "method": "POST",
+      "route": "/api/categories",
+      "expected_status": 409,
+      "expected": null,
+      "body": {
+        "code": "food",
+        "name": "餐饮"
+      },
+      "reopen": false
+    },
+    {
+      "id": "AC-BUDGET",
+      "requirement_id": "FR-2",
+      "step": "保存月度分类预算",
+      "method": "PUT",
+      "route": "/api/budgets",
+      "expected_status": 200,
+      "expected": {
+        "month": "2026-12",
+        "category": "food",
+        "limit": 1000
+      },
+      "body": {
+        "month": "2026-12",
+        "category": "food",
+        "limit": 1000
+      },
+      "reopen": false
+    },
+    {
+      "id": "AC-REFERENCE",
+      "requirement_id": "FR-1",
+      "step": "拒绝引用不存在的分类",
+      "method": "POST",
+      "route": "/api/entries",
+      "expected_status": 422,
+      "expected": null,
+      "body": {
+        "amount": 1500,
+        "category": "missing",
+        "date": "2026-12-08",
+        "note": "待核对"
+      },
+      "reopen": false
+    },
+    {
+      "id": "AC-DATE",
+      "requirement_id": "FR-1",
+      "step": "拒绝不存在的日期",
+      "method": "POST",
+      "route": "/api/entries",
+      "expected_status": 422,
+      "expected": null,
+      "body": {
+        "amount": 1500,
+        "category": "food",
+        "date": "2026-02-30",
+        "note": "待核对"
+      },
+      "reopen": false
+    },
+    {
+      "id": "AC-WRITE",
+      "requirement_id": "FR-1",
+      "step": "保存草稿",
+      "method": "POST",
+      "route": "/api/entries",
+      "expected_status": 201,
+      "expected": {
+        "id": 1,
+        "state": "draft"
+      },
+      "body": {
+        "amount": 1500,
+        "category": "food",
+        "date": "2026-12-08",
+        "note": "待核对"
+      },
+      "reopen": false
+    },
+    {
+      "id": "AC-BOUNDARY",
+      "requirement_id": "FR-1",
+      "step": "金额低于设计下限",
+      "method": "POST",
+      "route": "/api/entries",
+      "expected_status": 422,
+      "expected": null,
+      "body": {
+        "amount": 0,
+        "category": "food",
+        "date": "2026-12-08",
+        "note": "待核对"
+      },
+      "reopen": false
+    },
+    {
+      "id": "AC-EDIT",
+      "requirement_id": "FR-1",
+      "step": "草稿可编辑",
+      "method": "PATCH",
+      "route": "/api/entries/1",
+      "expected_status": 200,
+      "expected": {
+        "id": 1,
+        "state": "draft"
+      },
+      "body": {
+        "note": "=1+1"
+      },
+      "reopen": false
+    },
+    {
+      "id": "AC-DRAFT-EXCLUDED",
+      "requirement_id": "FR-3",
+      "step": "草稿不进入统计",
+      "method": "GET",
+      "route": "/api/report?month=2026-12",
+      "expected_status": 200,
+      "expected": {
+        "month": "2026-12",
+        "spent": 0,
+        "categories": [
+          {
+            "category": "food",
+            "name": "餐饮",
+            "budget": 1000,
+            "spent": 0,
+            "remaining": 1000,
+            "over": false
+          }
+        ]
+      },
+      "body": {},
+      "reopen": false
+    },
+    {
+      "id": "AC-POST",
+      "requirement_id": "FR-1",
+      "step": "确认入账",
+      "method": "PATCH",
+      "route": "/api/entries/1",
+      "expected_status": 200,
+      "expected": {
+        "id": 1,
+        "state": "posted"
+      },
+      "body": {
+        "state": "posted"
+      },
+      "reopen": false
+    },
+    {
+      "id": "AC-DOUBLE-POST",
+      "requirement_id": "FR-1",
+      "step": "禁止重复入账",
+      "method": "PATCH",
+      "route": "/api/entries/1",
+      "expected_status": 409,
+      "expected": null,
+      "body": {
+        "state": "posted"
+      },
+      "reopen": false
+    },
+    {
+      "id": "AC-POSTED-LOCK",
+      "requirement_id": "FR-1",
+      "step": "已入账禁止改金额",
+      "method": "PATCH",
+      "route": "/api/entries/1",
+      "expected_status": 409,
+      "expected": null,
+      "body": {
+        "amount": 2700
+      },
+      "reopen": false
+    },
+    {
+      "id": "AC-OVER-BUDGET",
+      "requirement_id": "FR-3",
+      "step": "应用重建后仍可核对超预算",
+      "method": "GET",
+      "route": "/api/report?month=2026-12",
+      "expected_status": 200,
+      "expected": {
+        "month": "2026-12",
+        "spent": 1500,
+        "categories": [
+          {
+            "category": "food",
+            "name": "餐饮",
+            "budget": 1000,
+            "spent": 1500,
+            "remaining": -500,
+            "over": true
+          }
+        ]
+      },
+      "body": {},
+      "reopen": true
+    },
+    {
+      "id": "AC-EXPORT",
+      "requirement_id": "FR-4",
+      "step": "导出已入账 CSV 并处理公式型备注",
+      "method": "GET",
+      "route": "/api/export?month=2026-12",
+      "expected_status": 200,
+      "expected": {
+        "filename": "ledger-2026-12.csv",
+        "content": "日期,分类,金额（分）,备注\r\n2026-12-08,餐饮,1500,'=1+1\r\n"
+      },
+      "body": {},
+      "reopen": false
+    },
+    {
+      "id": "AC-VOID",
+      "requirement_id": "FR-1",
+      "step": "已入账可作废",
+      "method": "PATCH",
+      "route": "/api/entries/1",
+      "expected_status": 200,
+      "expected": {
+        "id": 1,
+        "state": "void"
+      },
+      "body": {
+        "state": "void"
+      },
+      "reopen": false
+    },
+    {
+      "id": "AC-VOID-RECALCULATE",
+      "requirement_id": "FR-3",
+      "step": "作废后恢复预算余额",
+      "method": "GET",
+      "route": "/api/report?month=2026-12",
+      "expected_status": 200,
+      "expected": {
+        "month": "2026-12",
+        "spent": 0,
+        "categories": [
+          {
+            "category": "food",
+            "name": "餐饮",
+            "budget": 1000,
+            "spent": 0,
+            "remaining": 1000,
+            "over": false
+          }
+        ]
+      },
+      "body": {},
+      "reopen": false
+    }
+  ],
+  "design_review": {
+    "operator": "设计验收",
+    "confirmed_at": "2026-12-15T00:48:02.003022+00:00",
+    "automated": [
+      "FR-1",
+      "FR-2",
+      "FR-3",
+      "FR-4"
+    ],
+    "deferred": []
+  }
+}

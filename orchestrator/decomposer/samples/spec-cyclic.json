@@ -1,0 +1,23 @@
+{
+  "spec_id": "SPEC-CYCLIC-001",
+  "title": "依赖成环的反例规格（校验拦截演示）",
+  "description": "S-01 依赖 S-02、S-02 又依赖 S-01，用于演示三项校验中依赖成环的拦截与可读退回原因。",
+  "stages": [
+    {
+      "stage_id": "S-01",
+      "name": "阶段一",
+      "role": "developer",
+      "deliverable": "产物一",
+      "depends_on": ["S-02"],
+      "priority": 100
+    },
+    {
+      "stage_id": "S-02",
+      "name": "阶段二",
+      "role": "reviewer",
+      "deliverable": "产物二",
+      "depends_on": ["S-01"],
+      "priority": 100
+    }
+  ]
+}

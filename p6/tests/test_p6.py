@@ -1,0 +1,116 @@
+"""Tests for the P6 persistence and API skeleton."""
+
+from __future__ import annotations
+
+import json
+import threading
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+from orchestrator.core.events import EventType, RuntimeEvent
+from orchestrator.core.run_records import NodeOutcome, NodeRunRecord, RunOutcome, RunRecord
+
+from p6.api import make_handler
+from p6.ingest import ingest_demo
+from p6.store import P6Store
+
+
+def test_store_persists_run_nodes_events_and_artifacts(tmp_path):
+    db_path = tmp_path / "p6.sqlite3"
+    store = P6Store(db_path)
+    store.save_run(
+        RunRecord(
+            run_id="R-TEST",
+            graph_id="G-TEST",
+            graph_version="1.0",
+            status=RunOutcome.RUNNING,
+            created_at="2026-01-01T00:00:00Z",
+        )
+    )
+    store.save_node_run(
+        "R-TEST",
+        NodeRunRecord(
+            run_id="R-TEST",
+            task_id="T-01",
+            attempt_no=1,
+            input_snapshot={"x": 1},
+            started_at="2026-01-01T00:00:01Z",
+            outcome=NodeOutcome.SUCCEEDED,
+            result={"ok": True},
+        ),
+    )
+    store.append_event(
+        RuntimeEvent(
+            event_id="R-TEST-000001",
+            run_id="R-TEST",
+            sequence=1,
+            event_type=EventType.RUN_STARTED,
+            timestamp="2026-01-01T00:00:00Z",
+            payload={"graph_id": "G-TEST"},
+        )
+    )
+    store.bind_artifact(
+        "R-TEST", node_id="T-01", attempt_no=1, reference="artifacts/T-01.md"
+    )
+    store.add_evidence(
+        run_id="R-TEST", evidence_type="report", reference="artifacts/report.md"
+    )
+    store.close()
+
+    reopened = P6Store(db_path)
+    run = reopened.get_run("R-TEST")
+    assert run is not None
+    assert run.status is RunOutcome.RUNNING
+    assert len(run.node_runs) == 1
+    assert run.node_runs[0].result == {"ok": True}
+    assert len(reopened.list_events("R-TEST")) == 1
+    assert len(reopened.list_artifacts("R-TEST")) == 1
+    assert len(reopened.list_evidence("R-TEST")) == 1
+    reopened.close()
+
+
+def test_ingest_demo_populates_p6_store(tmp_path):
+    store = P6Store(tmp_path / "ingest.sqlite3")
+    summary = ingest_demo(store)
+    counts = store.counts()
+    assert summary["run_id"] == "R-A3-DEMO"
+    assert counts["runs"] >= 1
+    assert counts["nodes"] >= 5
+    assert counts["events"] >= 10
+    assert counts["artifacts"] >= 5
+    assert counts["snapshots"] >= 1
+    assert store.get_snapshot("R-A3-DEMO") is not None
+    store.close()
+
+
+def test_api_health_and_runs(tmp_path, monkeypatch):
+    monkeypatch.delenv("P6_API_TOKEN", raising=False)
+    store = P6Store(tmp_path / "api.sqlite3")
+    ingest_demo(store)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(store))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+
+    try:
+        with urllib.request.urlopen(base + "/api/health", timeout=5) as response:
+            health = json.loads(response.read().decode("utf-8"))
+        assert health["ok"] is True
+        assert health["service"] == "p6-skeleton"
+
+        with urllib.request.urlopen(base + "/api/runs", timeout=5) as response:
+            runs = json.loads(response.read().decode("utf-8"))
+        assert runs["ok"] is True
+        assert any(item["run_id"] == "R-A3-DEMO" for item in runs["runs"])
+
+        with urllib.request.urlopen(
+            base + "/api/evidence/search?q=R-A3-DEMO", timeout=5
+        ) as response:
+            evidence = json.loads(response.read().decode("utf-8"))
+        assert evidence["ok"] is True
+        assert evidence["results"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        store.close()

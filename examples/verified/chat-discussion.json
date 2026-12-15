@@ -1,0 +1,481 @@
+{
+  "approved_at": "2026-12-15T00:47:59.772329+00:00",
+  "approved_by": "需求验收",
+  "clarification": "按会话查看消息",
+  "consensus": {
+    "decisions": [
+      "发送后当前会话出现消息；空消息被拒绝",
+      "先实现「在会话中发送消息」的最小版本",
+      "操作完成后给出结果与下一步「按会话查看历史」"
+    ],
+    "open_questions": [
+      "目标用户与一期边界由需求确认人确认，未确认的扩展留待下一版。"
+    ],
+    "requirements": [
+      {
+        "acceptance": "发送后当前会话出现消息；空消息被拒绝",
+        "title": "在会话中发送消息"
+      },
+      {
+        "acceptance": "切换会话后仅展示所选会话的消息，按发送顺序排列",
+        "title": "按会话查看历史"
+      }
+    ],
+    "title": "我想做一个校园聊天工具"
+  },
+  "contract": {
+    "resource": "messages",
+    "fields": [
+      {
+        "name": "room",
+        "type": "text",
+        "label": "会话名称",
+        "minimum": 1
+      },
+      {
+        "name": "text",
+        "type": "text",
+        "label": "消息内容",
+        "minimum": 1
+      }
+    ],
+    "read": "filter",
+    "by": "room",
+    "requirement_ids": [
+      "FR-1",
+      "FR-2"
+    ]
+  },
+  "created_at": "2026-12-15T00:47:59.705495+00:00",
+  "critiques": [
+    {
+      "author": "tester",
+      "concern": "「在会话中发送消息」缺少可观察的通过条件",
+      "suggestion": "发送后当前会话出现消息；空消息被拒绝",
+      "target": "pm"
+    },
+    {
+      "author": "developer",
+      "concern": "「为「在会话中发送消息」定义校验与结果契约」可能同时改动多个模块",
+      "suggestion": "先实现「在会话中发送消息」的最小版本",
+      "target": "architect"
+    },
+    {
+      "author": "ux",
+      "concern": "「先实现「在会话中发送消息」的最小版本」完成后，使用者需要知道结果在哪里",
+      "suggestion": "操作完成后给出结果与下一步「按会话查看历史」",
+      "target": "developer"
+    }
+  ],
+  "design": {
+    "acceptance_mappings": [
+      {
+        "acceptance_id": "AC-1",
+        "evidence": "test://FR-1/AC-1",
+        "interface_ids": [
+          "API-FR-1"
+        ],
+        "module_ids": [
+          "MOD-FR-1"
+        ],
+        "requirement_id": "FR-1"
+      },
+      {
+        "acceptance_id": "AC-2",
+        "evidence": "test://FR-2/AC-2",
+        "interface_ids": [
+          "API-FR-2"
+        ],
+        "module_ids": [
+          "MOD-FR-2"
+        ],
+        "requirement_id": "FR-2"
+      }
+    ],
+    "change_notes": [],
+    "created_at": "2026-12-15T00:47:59.772329+00:00",
+    "design_id": "DS-PRD-SPEC-IDEA-40b011b0c9624086",
+    "interfaces": [
+      {
+        "contract": "request/response JSON for FR-1",
+        "depends_on": [],
+        "interface_id": "API-FR-1",
+        "module_id": "MOD-FR-1",
+        "name": "在会话中发送消息接口"
+      },
+      {
+        "contract": "request/response JSON for FR-2",
+        "depends_on": [
+          "MOD-FR-1"
+        ],
+        "interface_id": "API-FR-2",
+        "module_id": "MOD-FR-2",
+        "name": "按会话查看历史接口"
+      }
+    ],
+    "modules": [
+      {
+        "depends_on": [],
+        "file_scope": [
+          "orchestrator/features/fr_1.py"
+        ],
+        "module_id": "MOD-FR-1",
+        "name": "在会话中发送消息",
+        "responsibility": "发送后当前会话出现消息；空消息被拒绝"
+      },
+      {
+        "depends_on": [
+          "MOD-FR-1"
+        ],
+        "file_scope": [
+          "orchestrator/features/fr_2.py"
+        ],
+        "module_id": "MOD-FR-2",
+        "name": "按会话查看历史",
+        "responsibility": "切换会话后仅展示所选会话的消息，按发送顺序排列"
+      }
+    ],
+    "prd_id": "PRD-SPEC-IDEA-40b011b0c9624086",
+    "prd_version": "1.0",
+    "revision_no": 1,
+    "status": "CONFIRMED",
+    "title": "我想做一个校园聊天工具 Design Spec",
+    "version": "1.0-r1",
+    "reviewed_contract": {
+      "resource": "messages",
+      "fields": [
+        {
+          "name": "room",
+          "type": "text",
+          "label": "会话名称",
+          "minimum": 1
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "label": "消息内容",
+          "minimum": 1
+        }
+      ],
+      "read": "filter",
+      "by": "room",
+      "requirement_ids": [
+        "FR-1",
+        "FR-2"
+      ]
+    },
+    "decision": {
+      "operator": "设计验收",
+      "confirmed_at": "2026-12-15T00:47:59.786076+00:00",
+      "automated": [
+        "FR-1",
+        "FR-2"
+      ],
+      "deferred": []
+    }
+  },
+  "id": "IDEA-40b011b0c9624086",
+  "idea": "我想做一个校园聊天工具",
+  "mode": "local",
+  "prd": {
+    "decisions": [
+      "发送后当前会话出现消息；空消息被拒绝",
+      "先实现「在会话中发送消息」的最小版本",
+      "操作完成后给出结果与下一步「按会话查看历史」"
+    ],
+    "id": "PRD-SPEC-IDEA-40b011b0c9624086",
+    "idea": "我想做一个校园聊天工具",
+    "open_questions": [
+      "目标用户与一期边界由需求确认人确认，未确认的扩展留待下一版。"
+    ],
+    "requirements": [
+      {
+        "acceptance_ids": [
+          "AC-1"
+        ],
+        "description": "发送后当前会话出现消息；空消息被拒绝",
+        "requirement_id": "FR-1",
+        "source_refs": [
+          "IDEA-40b011b0c9624086"
+        ],
+        "title": "在会话中发送消息"
+      },
+      {
+        "acceptance_ids": [
+          "AC-2"
+        ],
+        "description": "切换会话后仅展示所选会话的消息，按发送顺序排列",
+        "requirement_id": "FR-2",
+        "source_refs": [
+          "IDEA-40b011b0c9624086"
+        ],
+        "title": "按会话查看历史"
+      }
+    ],
+    "title": "我想做一个校园聊天工具",
+    "version": "1.0"
+  },
+  "proposals": [
+    {
+      "points": [
+        "在会话中发送消息",
+        "按会话查看历史"
+      ],
+      "role": "pm"
+    },
+    {
+      "points": [
+        "为「在会话中发送消息」定义校验与结果契约",
+        "明确「按会话查看历史」读取哪些数据"
+      ],
+      "role": "architect"
+    },
+    {
+      "points": [
+        "先实现「在会话中发送消息」的最小版本",
+        "完成后再把结果接到「按会话查看历史」"
+      ],
+      "role": "developer"
+    },
+    {
+      "points": [
+        "发送后当前会话出现消息；空消息被拒绝",
+        "切换会话后仅展示所选会话的消息，按发送顺序排列"
+      ],
+      "role": "tester"
+    },
+    {
+      "points": [
+        "将「在会话中发送消息」放在首屏入口",
+        "操作完成后给出结果与下一步「按会话查看历史」"
+      ],
+      "role": "ux"
+    }
+  ],
+  "revision": 1,
+  "status": "APPROVED",
+  "spec": {
+    "context": {
+      "accepted_by": "需求验收",
+      "design_id": "DS-PRD-SPEC-IDEA-40b011b0c9624086",
+      "design_version": "1.0-r1",
+      "discussion_id": "IDEA-40b011b0c9624086",
+      "discussion_mode": "local",
+      "discussion_revision": "1",
+      "idea": "我想做一个校园聊天工具",
+      "interface_contracts": "POST /api/messages 写入；GET /api/messages filter；SQLite 持久化",
+      "prd_version": "1.0",
+      "engineering_contract": "{\"by\":\"room\",\"fields\":[{\"label\":\"会话名称\",\"minimum\":1,\"name\":\"room\",\"type\":\"text\"},{\"label\":\"消息内容\",\"minimum\":1,\"name\":\"text\",\"type\":\"text\"}],\"read\":\"filter\",\"requirement_ids\":[\"FR-1\",\"FR-2\"],\"resource\":\"messages\"}",
+      "design_reviewer": "设计验收",
+      "clarification": "按会话查看消息",
+      "deferred_requirements": ""
+    },
+    "description": "在会话中发送消息；按会话查看历史",
+    "requirements": [
+      {
+        "acceptance_ids": [
+          "AC-WRITE",
+          "AC-BOUNDARY",
+          "AC-WRITE-2"
+        ],
+        "description": "发送后当前会话出现消息；空消息被拒绝",
+        "requirement_id": "FR-1",
+        "source_refs": [
+          "IDEA-40b011b0c9624086"
+        ],
+        "title": "在会话中发送消息"
+      },
+      {
+        "acceptance_ids": [
+          "AC-READ"
+        ],
+        "description": "切换会话后仅展示所选会话的消息，按发送顺序排列",
+        "requirement_id": "FR-2",
+        "source_refs": [
+          "IDEA-40b011b0c9624086"
+        ],
+        "title": "按会话查看历史"
+      }
+    ],
+    "spec_id": "SPEC-IDEA-40b011b0c9624086",
+    "stages": [
+      {
+        "acceptance_criteria": [
+          "发送后当前会话出现消息；空消息被拒绝"
+        ],
+        "acceptance_ids": [
+          "AC-WRITE",
+          "AC-BOUNDARY",
+          "AC-WRITE-2"
+        ],
+        "deliverable": "在会话中发送消息 · 实现方案",
+        "depends_on": [],
+        "name": "在会话中发送消息",
+        "requirement_ids": [
+          "FR-1"
+        ],
+        "role": "developer",
+        "source_refs": [
+          "IDEA-40b011b0c9624086"
+        ],
+        "stage_id": "S-1",
+        "test_ids": [
+          "AC-WRITE",
+          "AC-BOUNDARY",
+          "AC-WRITE-2"
+        ]
+      },
+      {
+        "acceptance_criteria": [
+          "切换会话后仅展示所选会话的消息，按发送顺序排列"
+        ],
+        "acceptance_ids": [
+          "AC-READ"
+        ],
+        "deliverable": "按会话查看历史 · 实现方案",
+        "depends_on": [],
+        "name": "按会话查看历史",
+        "requirement_ids": [
+          "FR-2"
+        ],
+        "role": "developer",
+        "source_refs": [
+          "IDEA-40b011b0c9624086"
+        ],
+        "stage_id": "S-2",
+        "test_ids": [
+          "AC-READ"
+        ]
+      },
+      {
+        "acceptance_ids": [
+          "AC-WRITE",
+          "AC-BOUNDARY",
+          "AC-WRITE-2",
+          "AC-READ"
+        ],
+        "deliverable": "需求覆盖报告",
+        "depends_on": [
+          "S-1",
+          "S-2"
+        ],
+        "name": "核对交付证据",
+        "requirement_ids": [
+          "FR-1",
+          "FR-2"
+        ],
+        "role": "tester",
+        "stage_id": "S-QA",
+        "test_ids": [
+          "AC-WRITE",
+          "AC-BOUNDARY",
+          "AC-WRITE-2",
+          "AC-READ"
+        ]
+      },
+      {
+        "acceptance_ids": [
+          "AC-WRITE",
+          "AC-BOUNDARY",
+          "AC-WRITE-2",
+          "AC-READ"
+        ],
+        "deliverable": "交付记录",
+        "depends_on": [
+          "S-QA"
+        ],
+        "name": "验收签收",
+        "requirement_ids": [
+          "FR-1",
+          "FR-2"
+        ],
+        "role": "reviewer",
+        "stage_id": "S-REVIEW",
+        "test_ids": [
+          "AC-WRITE",
+          "AC-BOUNDARY",
+          "AC-WRITE-2",
+          "AC-READ"
+        ]
+      }
+    ],
+    "template_id": "TPL-GENERAL",
+    "title": "我想做一个校园聊天工具"
+  },
+  "test_plan": [
+    {
+      "id": "AC-WRITE",
+      "requirement_id": "FR-1",
+      "step": "写入有效数据",
+      "method": "POST",
+      "route": "/api/messages",
+      "body": {
+        "room": "a",
+        "text": "a"
+      },
+      "expected_status": 201,
+      "expected": {
+        "row": {
+          "room": "a",
+          "text": "a"
+        }
+      }
+    },
+    {
+      "id": "AC-BOUNDARY",
+      "requirement_id": "FR-1",
+      "step": "拒绝越界或空值",
+      "method": "POST",
+      "route": "/api/messages",
+      "body": {
+        "room": "",
+        "text": "a"
+      },
+      "expected_status": 422,
+      "expected": null
+    },
+    {
+      "id": "AC-WRITE-2",
+      "requirement_id": "FR-1",
+      "step": "写入另一条记录",
+      "method": "POST",
+      "route": "/api/messages",
+      "body": {
+        "room": "ab",
+        "text": "a"
+      },
+      "expected_status": 201,
+      "expected": {
+        "row": {
+          "room": "ab",
+          "text": "a"
+        }
+      }
+    },
+    {
+      "id": "AC-READ",
+      "requirement_id": "FR-2",
+      "step": "按设计读取业务数据",
+      "method": "GET",
+      "route": "/api/messages?filter=a",
+      "expected_status": 200,
+      "expected": {
+        "items": [
+          {
+            "room": "a",
+            "text": "a"
+          }
+        ]
+      }
+    }
+  ],
+  "design_review": {
+    "operator": "设计验收",
+    "confirmed_at": "2026-12-15T00:47:59.786076+00:00",
+    "automated": [
+      "FR-1",
+      "FR-2"
+    ],
+    "deferred": []
+  }
+}

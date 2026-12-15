@@ -1,0 +1,95 @@
+{
+  "spec_id": "SPEC-CHAT-001",
+  "template_id": "TPL-SE-WORKFLOW",
+  "title": "聊天助手工作流",
+  "description": "输入用户消息与会话上下文，生成可追溯的回复，经过安全复核后交付，并保留每次模型调用与验证证据。",
+  "requirements": [
+    {
+      "requirement_id": "REQ-CHAT-001",
+      "title": "解析用户消息与会话上下文",
+      "acceptance_ids": ["AC-CHAT-001-01"],
+      "description": "消息、上下文与会话编号均被正确解析。",
+      "priority": 10,
+      "source_refs": ["prd:PRD-CHAT-001", "proposal:pm"]
+    },
+    {
+      "requirement_id": "REQ-CHAT-002",
+      "title": "生成有依据的回复",
+      "acceptance_ids": ["AC-CHAT-002-01", "AC-CHAT-002-02"],
+      "description": "回复引用上下文且可回查模型调用。",
+      "priority": 20,
+      "source_refs": ["proposal:developer", "proposal:architect"]
+    },
+    {
+      "requirement_id": "REQ-CHAT-003",
+      "title": "安全复核与证据交付",
+      "acceptance_ids": ["AC-CHAT-003-01"],
+      "description": "拒绝不安全内容，并保留复核证据。",
+      "priority": 30,
+      "source_refs": ["proposal:tester", "proposal:ux"]
+    }
+  ],
+  "stages": [
+    {
+      "stage_id": "S-01",
+      "name": "解析消息与会话上下文",
+      "role": "parser",
+      "deliverable": "标准化消息对象",
+      "depends_on": [],
+      "priority": 10,
+      "acceptance_criteria": ["消息文本与会话编号非空", "上下文被完整保留"],
+      "requirement_ids": ["REQ-CHAT-001"],
+      "acceptance_ids": ["AC-CHAT-001-01"],
+      "test_ids": ["TEST-CHAT-PARSE"],
+      "source_refs": ["prd:PRD-CHAT-001"],
+      "wbs_id": "WBS-CHAT-REQ-001"
+    },
+    {
+      "stage_id": "S-02",
+      "name": "生成候选回复",
+      "role": "developer",
+      "deliverable": "候选回复与调用记录",
+      "depends_on": ["S-01"],
+      "priority": 20,
+      "acceptance_criteria": ["调用记录包含尝试编号", "回复引用会话上下文"],
+      "requirement_ids": ["REQ-CHAT-002"],
+      "acceptance_ids": ["AC-CHAT-002-01", "AC-CHAT-002-02"],
+      "test_ids": ["TEST-CHAT-REPLY"],
+      "source_refs": ["prd:PRD-CHAT-001"],
+      "wbs_id": "WBS-CHAT-REQ-002"
+    },
+    {
+      "stage_id": "S-03",
+      "name": "安全与合规复核",
+      "role": "tester",
+      "deliverable": "复核结论与证据",
+      "depends_on": ["S-02"],
+      "priority": 30,
+      "acceptance_criteria": ["不安全内容被拦截", "证据引用可打开"],
+      "requirement_ids": ["REQ-CHAT-003"],
+      "acceptance_ids": ["AC-CHAT-003-01"],
+      "test_ids": ["TEST-CHAT-SAFETY"],
+      "source_refs": ["prd:PRD-CHAT-001"],
+      "wbs_id": "WBS-CHAT-REQ-003"
+    },
+    {
+      "stage_id": "S-04",
+      "name": "交付回复与审计记录",
+      "role": "reviewer",
+      "deliverable": "回复与审计记录",
+      "depends_on": ["S-03"],
+      "priority": 40,
+      "acceptance_criteria": ["最终回复与复核结论一致", "审计记录关联全部需求编号"],
+      "requirement_ids": ["REQ-CHAT-001", "REQ-CHAT-002", "REQ-CHAT-003"],
+      "acceptance_ids": ["AC-CHAT-001-01", "AC-CHAT-002-01", "AC-CHAT-002-02", "AC-CHAT-003-01"],
+      "test_ids": ["TEST-CHAT-DELIVERY"],
+      "source_refs": ["prd:PRD-CHAT-001"],
+      "wbs_id": "WBS-CHAT-DELIVERY"
+    }
+  ],
+  "context": {
+    "template_id": "TPL-SE-WORKFLOW",
+    "prd_id": "PRD-CHAT-001",
+    "prd_version": "1.0"
+  }
+}
