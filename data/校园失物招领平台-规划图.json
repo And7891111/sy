@@ -1,0 +1,366 @@
+{
+  "graph_id": "BRIEF-1GBUOO1-GRAPH",
+  "version": "1.0",
+  "name": "校园失物招领平台",
+  "source": "结构化输入 · 规则规划草案",
+  "brief_id": "BRIEF-1GBUOO1",
+  "template_id": "TPL-CONTENT-COMMUNITY-WORKFLOW",
+  "template_version": "3.0",
+  "tasks": [
+    {
+      "task_id": "REQ-BASE",
+      "title": "需求基线整理",
+      "role": "requirement",
+      "dependencies": [],
+      "priority": 10,
+      "deliverable": "需求规格草案",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003",
+        "REQ-004"
+      ],
+      "acceptance_criteria": "需求 ID、验收条件、范围完整",
+      "description": "开发一套校园失物招领原型，学生可发布丢失物品、按类别与地点检索并提交认领申请，管理员审核后归还。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 35,
+      "y": 48
+    },
+    {
+      "task_id": "REVIEW-REQ",
+      "title": "人工确认需求基线",
+      "role": "reviewer",
+      "dependencies": [
+        "REQ-BASE"
+      ],
+      "priority": 10,
+      "deliverable": "批准或退回的记录",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003",
+        "REQ-004"
+      ],
+      "acceptance_criteria": "由用户确认需求与验收编号",
+      "description": "未确认不得进入正式执行。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 258,
+      "y": 48
+    },
+    {
+      "task_id": "ARC-01",
+      "title": "架构与 Design Spec",
+      "role": "architect",
+      "dependencies": [
+        "REVIEW-REQ"
+      ],
+      "priority": 10,
+      "deliverable": "设计规格",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003",
+        "REQ-004"
+      ],
+      "acceptance_criteria": "设计覆盖全部需求并记录接口及约束",
+      "description": "只使用本地模拟数据（20 条物品记录）；不接真实账号与图片上传；先完成可运行的最小版本。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 481,
+      "y": 48
+    },
+    {
+      "task_id": "PM-01",
+      "title": "WBS / DAG 规划",
+      "role": "decomposer",
+      "dependencies": [
+        "ARC-01"
+      ],
+      "priority": 10,
+      "deliverable": "WBS、DAG 与任务依赖",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003",
+        "REQ-004"
+      ],
+      "acceptance_criteria": "每项需求关联开发和测试任务",
+      "description": "根据已确认规格生成计划。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 481,
+      "y": 222
+    },
+    {
+      "task_id": "QA-PRE",
+      "title": "执行前质量门禁",
+      "role": "quality-gate",
+      "dependencies": [
+        "PM-01"
+      ],
+      "priority": 10,
+      "deliverable": "预检报告",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003",
+        "REQ-004"
+      ],
+      "acceptance_criteria": "依赖无环；需求可追踪；测试和交付标准完整",
+      "description": "P3 检查规划证据；通过后才进入执行。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 258,
+      "y": 222
+    },
+    {
+      "task_id": "DEV-001",
+      "title": "开发 · 失物信息发布",
+      "role": "developer",
+      "dependencies": [
+        "QA-PRE"
+      ],
+      "priority": 10,
+      "deliverable": "源代码 / 实现产物",
+      "requirement_ids": [
+        "REQ-001"
+      ],
+      "acceptance_criteria": "填写物品名称、类别、丢失地点后可发布；必填项缺失时提示并拒绝；发布后状态为待认领。",
+      "description": "实现：失物信息发布",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 35,
+      "y": 222
+    },
+    {
+      "task_id": "TEST-001",
+      "title": "验证 · 失物信息发布",
+      "role": "tester",
+      "dependencies": [
+        "DEV-001"
+      ],
+      "priority": 10,
+      "deliverable": "测试报告与验收证据",
+      "requirement_ids": [
+        "REQ-001"
+      ],
+      "acceptance_criteria": "AC-001：填写物品名称、类别、丢失地点后可发布；必填项缺失时提示并拒绝；发布后状态为待认领。",
+      "description": "记录通过/失败及可复现证据。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 35,
+      "y": 396
+    },
+    {
+      "task_id": "DEV-002",
+      "title": "开发 · 按类别与地点检索",
+      "role": "developer",
+      "dependencies": [
+        "QA-PRE"
+      ],
+      "priority": 10,
+      "deliverable": "源代码 / 实现产物",
+      "requirement_ids": [
+        "REQ-002"
+      ],
+      "acceptance_criteria": "可按类别或丢失地点筛选失物；关键词为空时显示全部；无匹配结果显示空状态提示。",
+      "description": "实现：按类别与地点检索",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 258,
+      "y": 396
+    },
+    {
+      "task_id": "TEST-002",
+      "title": "验证 · 按类别与地点检索",
+      "role": "tester",
+      "dependencies": [
+        "DEV-002"
+      ],
+      "priority": 10,
+      "deliverable": "测试报告与验收证据",
+      "requirement_ids": [
+        "REQ-002"
+      ],
+      "acceptance_criteria": "AC-002：可按类别或丢失地点筛选失物；关键词为空时显示全部；无匹配结果显示空状态提示。",
+      "description": "记录通过/失败及可复现证据。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 481,
+      "y": 396
+    },
+    {
+      "task_id": "DEV-003",
+      "title": "开发 · 认领申请与审核",
+      "role": "developer",
+      "dependencies": [
+        "QA-PRE"
+      ],
+      "priority": 10,
+      "deliverable": "源代码 / 实现产物",
+      "requirement_ids": [
+        "REQ-003"
+      ],
+      "acceptance_criteria": "学生提交认领说明后状态变为待审核；管理员通过则变为已归还，驳回则回到待认领；非管理员不可审核。",
+      "description": "实现：认领申请与审核",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 481,
+      "y": 570
+    },
+    {
+      "task_id": "TEST-003",
+      "title": "验证 · 认领申请与审核",
+      "role": "tester",
+      "dependencies": [
+        "DEV-003"
+      ],
+      "priority": 10,
+      "deliverable": "测试报告与验收证据",
+      "requirement_ids": [
+        "REQ-003"
+      ],
+      "acceptance_criteria": "AC-003：学生提交认领说明后状态变为待审核；管理员通过则变为已归还，驳回则回到待认领；非管理员不可审核。",
+      "description": "记录通过/失败及可复现证据。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 258,
+      "y": 570
+    },
+    {
+      "task_id": "DEV-004",
+      "title": "开发 · 逾期下架与归档",
+      "role": "developer",
+      "dependencies": [
+        "QA-PRE"
+      ],
+      "priority": 10,
+      "deliverable": "源代码 / 实现产物",
+      "requirement_ids": [
+        "REQ-004"
+      ],
+      "acceptance_criteria": "发布超过 30 天仍未认领的失物自动下架并进入归档列表；归档物品不可再提交认领。",
+      "description": "实现：逾期下架与归档",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 35,
+      "y": 570
+    },
+    {
+      "task_id": "TEST-004",
+      "title": "验证 · 逾期下架与归档",
+      "role": "tester",
+      "dependencies": [
+        "DEV-004"
+      ],
+      "priority": 10,
+      "deliverable": "测试报告与验收证据",
+      "requirement_ids": [
+        "REQ-004"
+      ],
+      "acceptance_criteria": "AC-004：发布超过 30 天仍未认领的失物自动下架并进入归档列表；归档物品不可再提交认领。",
+      "description": "记录通过/失败及可复现证据。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 35,
+      "y": 744
+    },
+    {
+      "task_id": "CONTENT-CHECK",
+      "title": "内容流程与发布验收",
+      "role": "tester",
+      "dependencies": [
+        "TEST-001",
+        "TEST-002",
+        "TEST-003",
+        "TEST-004"
+      ],
+      "priority": 10,
+      "deliverable": "内容发布验证报告",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003",
+        "REQ-004"
+      ],
+      "acceptance_criteria": "记录专项验证的真实结果",
+      "description": "模板专属检查",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 258,
+      "y": 744
+    },
+    {
+      "task_id": "QA-FINAL",
+      "title": "产物质量验收",
+      "role": "quality-gate",
+      "dependencies": [
+        "TEST-001",
+        "TEST-002",
+        "TEST-003",
+        "TEST-004",
+        "CONTENT-CHECK"
+      ],
+      "priority": 10,
+      "deliverable": "门禁结论与追溯矩阵",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003",
+        "REQ-004"
+      ],
+      "acceptance_criteria": "全部功能验收证据齐全；失败项记录返工建议",
+      "description": "由 P3 评审测试报告。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 481,
+      "y": 744
+    },
+    {
+      "task_id": "RELEASE",
+      "title": "人工验收与交付",
+      "role": "reviewer",
+      "dependencies": [
+        "QA-FINAL"
+      ],
+      "priority": 10,
+      "deliverable": "交付清单及审批记录",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003",
+        "REQ-004"
+      ],
+      "acceptance_criteria": "用户确认验收结果和交付项",
+      "description": "人工审批，未通过不得交付。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 481,
+      "y": 918
+    },
+    {
+      "task_id": "OBS-01",
+      "title": "观测数据与复盘",
+      "role": "observer",
+      "dependencies": [
+        "RELEASE"
+      ],
+      "priority": 10,
+      "deliverable": "执行记录、失败原因与改进建议",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003",
+        "REQ-004"
+      ],
+      "acceptance_criteria": "可定位到节点、尝试编号和证据引用",
+      "description": "汇总各阶段真实记录。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 258,
+      "y": 918
+    }
+  ]
+}

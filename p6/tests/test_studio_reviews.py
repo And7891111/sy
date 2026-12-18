@@ -7,6 +7,7 @@ import pytest
 from p6.studio_reviews import StudioReviews
 from p6.store import P6Store
 from p6.api import make_handler
+from orchestrator.sandbox.exceptions import SandboxTimeoutError
 
 
 BRIEF={"project_name":"校园笔记","brief_id":"BRIEF-TEST","goal":"学习笔记查询",
@@ -83,4 +84,62 @@ def test_http_handlers_without_network(tmp_path,monkeypatch):
     assert request("GET","/api/studio/reviews")[1]["reviews"][0]["review_id"]==rid
     assert request("GET","/api/studio/reviews/"+rid)[1]["review"]["input"]["brief_id"]=="BRIEF-TEST"
     assert request("POST","/api/studio/reviews/"+rid+"/decision",{"decision":"ACCEPTED"})[1]["review"]["decision"]=="ACCEPTED"
-    store.close()
+
+
+def test_timeout_retries_then_succeeds_same_record(tmp_path,monkeypatch):
+    monkeypatch.setattr("p6.studio_reviews.REVIEW_RETRY_BACKOFF_S",(0,0))
+    calls={"n":0}
+    class Flaky(FixtureClient):
+        def call_json(self,*a,**kw):
+            calls["n"]+=1
+            if calls["n"]==1:
+                raise SandboxTimeoutError("HTTP 429")
+            return super().call_json(*a,**kw)
+    service=StudioReviews(tmp_path/"retry.sqlite",Flaky)
+    record=service.review({"role":"product","brief":BRIEF})
+    assert calls["n"]==2
+    assert record["status"]=="SUCCEEDED"
+    assert len(service.list())==1
+
+
+def test_timeout_exhausted_records_safe_failure(tmp_path,monkeypatch):
+    monkeypatch.setattr("p6.studio_reviews.REVIEW_RETRY_BACKOFF_S",(0,0))
+    calls={"n":0}
+    class AlwaysTimeout(FixtureClient):
+        def call_json(self,*a,**kw):
+            calls["n"]+=1
+            raise SandboxTimeoutError("HTTP 503")
+    service=StudioReviews(tmp_path/"retry_fail.sqlite",AlwaysTimeout)
+    record=service.review({"role":"product","brief":BRIEF})
+    assert calls["n"]==3
+    assert record["status"]=="FAILED"
+    assert "重试 3 次" in record["error"]
+    assert len(service.list())==1
+
+
+def test_convergence_detects_repeated_suggestions(tmp_path):
+    proj="收敛测试项目"
+    def client_with(suggestions):
+        class C(FixtureClient):
+            def call_json(self,*a,**kw):
+                resp=SimpleNamespace(call_id="C",record=SimpleNamespace(request_ref="r",response_ref="s"),
+                                     finish_reason="stop",usage={"total_tokens":1})
+                return resp,{"summary":"s","findings":[{"requirement_id":"REQ-001","issue":"i","suggestion":s} for s in suggestions],"next_steps":[]}
+        return C
+    service=StudioReviews(tmp_path/"conv.sqlite",client_with(["补充字段校验","增加空结果提示"]))
+    service.review({"role":"product","brief":{**BRIEF,"brief_id":"B1","project_name":proj}})
+    service=StudioReviews(tmp_path/"conv.sqlite",client_with(["补充字段校验","增加空结果提示","明确排序规则"]))
+    service.review({"role":"product","brief":{**BRIEF,"brief_id":"B2","project_name":proj}})
+    result=service.convergence(proj)
+    assert result["rounds"]==2
+    assert result["overlap"]>=0.6
+    assert result["converged"] is True
+    assert result["samples"]
+
+
+def test_convergence_not_ready_for_single_round(tmp_path):
+    service=StudioReviews(tmp_path/"conv1.sqlite",FixtureClient)
+    service.review({"role":"product","brief":BRIEF})
+    result=service.convergence("校园笔记")
+    assert result["rounds"]==1
+    assert result["converged"] is False

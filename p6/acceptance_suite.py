@@ -1,8 +1,12 @@
 """Built-in functional acceptance suite for the campus registration demo."""
+import subprocess
+import sys
+from pathlib import Path
 from time import perf_counter
 
 
 SUITE_ID = "campus-registration"
+WORKSPACE_SUITE_ID = "workspace-compile-pytest"
 FIXTURES = ("healthy", "capacity-defect")
 
 
@@ -41,3 +45,81 @@ def run_campus_registration(fixture):
     return {"suite": SUITE_ID, "fixture": fixture, "cases": cases,
             "passed": all(case["passed"] for case in cases),
             "duration_ms": round((perf_counter() - start) * 1000, 3)}
+
+
+def run_workspace_checks(workspace_ref: str, *, timeout_s: float = 60.0) -> dict:
+    """对开发产物工作区跑真实的 compileall + pytest，返回统一验收报告。
+
+    没有测试文件时仍跑 compileall，保证“至少真编译过”，不写假绿灯。
+    """
+    start = perf_counter()
+    cases = []
+    if not workspace_ref:
+        return {"suite": WORKSPACE_SUITE_ID, "fixture": "", "cases": cases,
+                "passed": False, "duration_ms": 0.0,
+                "error": "开发节点未记录 workspace，无法验收"}
+
+    workspace = Path(workspace_ref)
+    if not workspace.is_absolute():
+        workspace = Path.cwd() / workspace
+    workspace = workspace.resolve()
+    if not workspace.is_dir():
+        return {"suite": WORKSPACE_SUITE_ID, "fixture": "", "cases": cases,
+                "passed": False, "duration_ms": 0.0,
+                "error": f"工作区不存在：{workspace}"}
+
+    # 1) 真编译：python -m compileall -q .
+    try:
+        compiled = subprocess.run(
+            [sys.executable, "-m", "compileall", "-q", "."],
+            cwd=str(workspace), capture_output=True, text=True,
+            timeout=timeout_s,
+        )
+        cases.append({
+            "name": "源码可编译",
+            "expected": {"returncode": 0},
+            "actual": {"returncode": compiled.returncode,
+                       "stderr": compiled.stderr[-400:]},
+            "passed": compiled.returncode == 0,
+        })
+    except subprocess.TimeoutExpired:
+        cases.append({"name": "源码可编译", "expected": {"returncode": 0},
+                      "actual": {"timeout": True}, "passed": False})
+
+    # 2) 真测试：有测试文件才跑 pytest
+    has_tests = any(
+        path.name.startswith("test_") and path.suffix == ".py"
+        for path in workspace.rglob("*.py")
+    )
+    if has_tests:
+        try:
+            tested = subprocess.run(
+                [sys.executable, "-m", "pytest", "-q"],
+                cwd=str(workspace), capture_output=True, text=True,
+                timeout=timeout_s,
+            )
+            output = (tested.stdout + tested.stderr)[-600:]
+            cases.append({
+                "name": "工作区 pytest",
+                "expected": {"returncode": 0},
+                "actual": {"returncode": tested.returncode, "output": output},
+                "passed": tested.returncode == 0,
+            })
+        except subprocess.TimeoutExpired:
+            cases.append({"name": "工作区 pytest", "expected": {"returncode": 0},
+                          "actual": {"timeout": True}, "passed": False})
+    else:
+        cases.append({
+            "name": "工作区 pytest",
+            "expected": {"has_tests": False},
+            "actual": {"has_tests": False, "note": "开发产物未附带测试文件，仅完成真实编译验证"},
+            "passed": True,
+        })
+
+    return {
+        "suite": WORKSPACE_SUITE_ID,
+        "fixture": "",
+        "cases": cases,
+        "passed": all(case["passed"] for case in cases),
+        "duration_ms": round((perf_counter() - start) * 1000, 3),
+    }

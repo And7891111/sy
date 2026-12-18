@@ -43,9 +43,9 @@ def build_spec(body):
     if criteria is None:
         criteria = [""] * len(lines)
     if not isinstance(criteria, list) or len(criteria) != len(lines) or any(
-        not isinstance(value, str) or len(value.strip()) > 500 for value in criteria
+        not isinstance(value, str) or len(value.strip()) > 4000 for value in criteria
     ):
-        raise ValueError("验收条件须与需求逐行对应，每条最多 500 字")
+        raise ValueError("验收条件须与需求逐行对应，每条最多 4000 字")
     requirements = [
         {"requirement_id": f"FR-{i}", "title": line.strip(), "description": criterion.strip() or line.strip(),
          "acceptance_ids": [f"AC-{i}"]}
@@ -79,6 +79,102 @@ def build_spec(body):
         raw["context"]["api_resource"] = resource
         definition(raw, None)
     return {"spec": raw, "design": architecture}
+
+
+def generate_spec_from_brief(brief):
+    """从「项目输入」的结构化 brief 生成 Design Spec 草案，供规格确认页人工冻结。
+
+    保留 brief 的 REQ-x / AC-x 编号以便需求追踪；配置了 LLM_API_KEY 时由架构
+    Agent 润色规格说明，否则使用本地规则草案，两种模式都可走完整确认流程。
+    """
+    if not isinstance(brief, dict):
+        raise ValueError("缺少项目 brief")
+    title = str(brief.get("project_name") or "").strip()
+    reqs = brief.get("requirements")
+    if not title or not isinstance(reqs, list) or not 1 <= len(reqs) <= 12:
+        raise ValueError("项目 brief 需包含名称和 1–12 条需求")
+    clean = []
+    for item in reqs:
+        if not isinstance(item, dict):
+            raise ValueError("需求格式无效")
+        rid = str(item.get("requirement_id") or "").strip()
+        rtitle = str(item.get("title") or "").strip()
+        aid = str(item.get("acceptance_id") or "").strip()
+        ac = str(item.get("acceptance_criteria") or "").strip()
+        if not rid or not rtitle or not aid or not ac:
+            raise ValueError("需求缺少编号、名称或验收条件")
+        clean.append({"requirement_id": rid, "title": rtitle,
+                      "acceptance_id": aid, "acceptance_criteria": ac})
+    result = build_spec({
+        "title": title,
+        "requirements": [row["title"] for row in clean],
+        "criteria": [row["acceptance_criteria"] for row in clean],
+    })
+    spec = result["spec"]
+    brief_id = str(brief.get("brief_id") or "")
+    old_req = {f"FR-{i}": row["requirement_id"] for i, row in enumerate(clean, 1)}
+    old_ac = {f"AC-{i}": row["acceptance_id"] for i, row in enumerate(clean, 1)}
+    remap_req = lambda values: [old_req[v] for v in values if v in old_req]
+    remap_ac = lambda values: [old_ac[v] for v in values if v in old_ac]
+    for gen, src in zip(spec["requirements"], clean):
+        gen["requirement_id"] = src["requirement_id"]
+        gen["acceptance_ids"] = [src["acceptance_id"]]
+        gen["description"] = src["acceptance_criteria"]
+        gen["source_refs"] = [brief_id]
+    for stage in spec["stages"]:
+        stage["requirement_ids"] = remap_req(stage.get("requirement_ids", []))
+        stage["acceptance_ids"] = remap_ac(stage.get("acceptance_ids", []))
+        stage["source_refs"] = [brief_id]
+    goals = str(brief.get("goal") or "").strip()
+    constraints = str(brief.get("constraints") or "").strip()
+    users = str(brief.get("target_users") or "").strip()
+    local_summary = (f"「{title}」共 {len(clean)} 项需求，覆盖 " +
+                     "、".join(row["title"] for row in clean) + "。"
+                     + (f"目标是{goals}。" if goals else "")
+                     + (f"面向{users}。" if users else "")
+                     + (f"边界与约束：{constraints}。" if constraints else ""))
+    spec["context"].update({
+        "brief_id": brief_id,
+        "project_goal": goals,
+        "target_users": users,
+        "template_id": str(brief.get("template_id") or ""),
+        "template_version": str(brief.get("template_version") or ""),
+        "spec_mode": "local",
+        "spec_summary": local_summary[:1200],
+    })
+    config = AIConfig.from_env()
+    if config.api_key:
+        try:
+            client = AIClient(config=config)
+            _, data = client.call_json(
+                "architect",
+                encode({"project": title, "goal": brief.get("goal", ""),
+                        "constraints": brief.get("constraints", ""),
+                        "requirements": clean}),
+                system=("你是软件架构师。基于给定需求生成可确认的 Design Spec 说明。只输出 JSON 对象："
+                        "{\"spec_summary\":\"一段 80–200 字的需求整体总结：这组需求共同要做出什么、覆盖哪些能力、"
+                        "面向谁、有哪些边界与约束。要归纳成连贯的一段，不要逐条罗列，不要引入需求之外的新功能\","
+                        "\"design_summary\":\"一段 60–160 字的架构与边界说明\","
+                        "\"notes\":[\"每条需求一条 30–100 字实现要点，顺序与输入需求一致\"]}。"
+                        "不要编造未给出的需求，不要输出其他字段。"),
+                timeout_s=45,
+            )
+            overview = str(data.get("spec_summary") or "").strip()
+            summary = str(data.get("design_summary") or "").strip()
+            notes = data.get("notes")
+            if overview:
+                spec["context"]["spec_summary"] = overview[:1200]
+            if summary:
+                spec["context"]["ai_design_summary"] = summary[:600]
+            if isinstance(notes, list) and len(notes) == len(clean):
+                for gen, note in zip(spec["requirements"], notes):
+                    text = str(note).strip()
+                    if text:
+                        gen["description"] = text[:500]
+            spec["context"]["spec_mode"] = "model"
+        except Exception:
+            spec["context"].pop("ai_design_summary", None)
+    return {"spec": spec, "design": result["design"], "mode": spec["context"]["spec_mode"]}
 
 
 def preview(graph):

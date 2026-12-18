@@ -169,6 +169,16 @@ class P6Store:
                 payload_json TEXT NOT NULL,
                 created_at TEXT
             );
+
+            CREATE TABLE IF NOT EXISTS spec_confirmations (
+                spec_id TEXT PRIMARY KEY,
+                task_id TEXT,
+                title TEXT,
+                confirmed_at TEXT NOT NULL,
+                stages_json TEXT DEFAULT '[]',
+                requirement_baseline_json TEXT,
+                created_at TEXT
+            );
             """
         )
         self.connection.commit()
@@ -465,6 +475,75 @@ class P6Store:
         )
         self.connection.commit()
 
+    def confirm_spec(
+        self,
+        *,
+        spec_id: str,
+        task_id: str | None = None,
+        title: str = "",
+        confirmed_at: str | None = None,
+        stages: Any = None,
+        requirement_baseline: Any = None,
+    ) -> dict[str, Any]:
+        """Persist a spec confirmation event; repeated calls are idempotent."""
+        confirmed = confirmed_at or _now()
+        existing = self.connection.execute(
+            "SELECT created_at FROM spec_confirmations WHERE spec_id = ?", (spec_id,)
+        ).fetchone()
+        created_at = existing["created_at"] if existing else _now()
+        self.connection.execute(
+            """
+            INSERT INTO spec_confirmations (
+                spec_id, task_id, title, confirmed_at,
+                stages_json, requirement_baseline_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(spec_id) DO UPDATE SET
+                task_id=excluded.task_id,
+                title=excluded.title,
+                confirmed_at=excluded.confirmed_at,
+                stages_json=excluded.stages_json,
+                requirement_baseline_json=excluded.requirement_baseline_json
+            """,
+            (
+                spec_id,
+                task_id,
+                title,
+                confirmed,
+                dumps(stages or []),
+                dumps(requirement_baseline) if requirement_baseline is not None else None,
+                created_at,
+            ),
+        )
+        self.connection.commit()
+        return {
+            "spec_id": spec_id,
+            "task_id": task_id,
+            "title": title,
+            "confirmed_at": confirmed,
+            "stages": stages or [],
+            "requirement_baseline": requirement_baseline,
+            "created_at": created_at,
+        }
+
+    def get_spec(self, spec_id: str) -> dict[str, Any] | None:
+        row = self.connection.execute(
+            "SELECT * FROM spec_confirmations WHERE spec_id = ?", (spec_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        record = dict(row)
+        record["stages"] = loads(record.pop("stages_json"), [])
+        record["requirement_baseline"] = loads(
+            record.pop("requirement_baseline_json"), None
+        )
+        return record
+
+    def list_specs(self) -> list[dict[str, Any]]:
+        rows = self.connection.execute(
+            "SELECT spec_id FROM spec_confirmations ORDER BY created_at, spec_id"
+        ).fetchall()
+        return [self.get_spec(row["spec_id"]) for row in rows]
+
     def list_interventions(self, run_id: str) -> list[dict[str, Any]]:
         rows = self.connection.execute(
             """
@@ -564,6 +643,7 @@ class P6Store:
             "interventions",
             "evidence",
             "snapshots",
+            "spec_confirmations",
         ):
             row = self.connection.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()
             result[table] = int(row["n"])
@@ -611,6 +691,9 @@ for _name in (
     "list_events",
     "bind_artifact",
     "list_artifacts",
+    "confirm_spec",
+    "get_spec",
+    "list_specs",
     "record_intervention",
     "list_interventions",
     "add_evidence",

@@ -1114,24 +1114,6 @@
     if (!run.events || !run.events.length) line(events, '说明', '该运行暂无事件记录');
   }
 
-  function renderTaskLogs() {
-    var box = byId('flow-task-logs');
-    if (!box) return;
-    clear(box);
-    var task = currentTask();
-    var run = currentRun();
-    if (!task || !run) {
-      box.appendChild(element('div', 'p5-hint', '尚未选择任务或启动运行。'));
-      return;
-    }
-    var c = card(box, task.taskId + ' · ' + run.run_id + ' · 事件时间线');
-    run.events.forEach(function (event) {
-      line(c, event.sequence + ' ' + event.event_type,
-        event.task_id + ' · ' + event.operation_result + ' · ' + event.timestamp);
-    });
-    if (!run.events.length) line(c, '说明', '该运行暂无事件记录');
-  }
-
   function render() {
     if (!doc) return;
     renderTemplates();
@@ -1144,7 +1126,6 @@
     renderReason();
     renderHistory();
     renderRunDetail();
-    renderTaskLogs();
   }
 
   function findAction(node) {

@@ -5,6 +5,7 @@ to a single human-selected review stage and records its actual outcome.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 import uuid
@@ -13,6 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from orchestrator.sandbox.ai_client import AIClient, AIConfig
+from orchestrator.sandbox.exceptions import SandboxTimeoutError
+
+REVIEW_MAX_ATTEMPTS = 3
+REVIEW_RETRY_BACKOFF_S = (1.0, 2.0)
 
 ROLES = {
     "product": "Review project scope, user needs, gaps and acceptance conditions.",
@@ -66,6 +71,63 @@ class StudioReviews:
         for key in ("result", "usage", "input"):
             record[key] = json.loads(record.pop(key+"_json") or "null")
         return record
+    @staticmethod
+    def _norm_suggestion(text):
+        return re.sub(r"[\s，,。；;：:、.!！?？\"'“”‘’（）()\[\]【】]+", "", str(text or "")).lower()
+    def convergence(self, project_name):
+        """比较同一项目相邻评审轮次的建议重合度，判断是否趋于收敛。
+
+        一轮 = 同一 brief_id 下的一组角色评审。重合度高说明新评审只是在
+        重复旧建议，继续评审/采纳收益很低，可以停止并冻结进入下一阶段。
+        """
+        with self._db() as db:
+            rows = db.execute("""SELECT brief_id,created_at,result_json FROM studio_reviews
+                WHERE project_name=? AND status='SUCCEEDED' AND result_json IS NOT NULL
+                ORDER BY created_at ASC""", (project_name,)).fetchall()
+        rounds = []
+        by_brief = {}
+        for row in rows:
+            brief = row["brief_id"] or ("TIME:"+row["created_at"][:13])
+            if brief not in by_brief:
+                by_brief[brief] = {"brief_id": row["brief_id"], "suggestions": []}
+                rounds.append(by_brief[brief])
+            try:
+                result = json.loads(row["result_json"] or "null") or {}
+            except (ValueError, TypeError):
+                result = {}
+            for finding in (result.get("findings") or []):
+                if isinstance(finding, dict):
+                    suggestion = str(finding.get("suggestion") or "").strip()
+                    if suggestion:
+                        by_brief[brief]["suggestions"].append(suggestion)
+        round_count = len(rounds)
+        if round_count < 2:
+            return {"rounds": round_count, "overlap": 0.0, "converged": False,
+                    "message": "至少需要两轮评审才能判断是否收敛。"}
+        current = rounds[-1]["suggestions"]
+        prior = [s for r in rounds[:-1] for s in r["suggestions"]]
+        if not current or not prior:
+            return {"rounds": round_count, "overlap": 0.0, "converged": False,
+                    "message": "评审建议不足，暂无法判断是否收敛。"}
+        prior_norm = [self._norm_suggestion(s) for s in prior]
+        repeated = 0
+        samples = []
+        for suggestion in current:
+            cur = self._norm_suggestion(suggestion)
+            if not cur:
+                continue
+            if any((cur and p and (cur in p or p in cur)) for p in prior_norm):
+                repeated += 1
+                if len(samples) < 3:
+                    samples.append(suggestion)
+        overlap = repeated / len(current) if current else 0.0
+        converged = round_count >= 2 and overlap >= 0.6
+        return {"rounds": round_count, "overlap": round(overlap, 2),
+                "converged": converged, "samples": samples,
+                "message": ("建议已趋于收敛：最新一轮约 "+str(round(overlap*100))+
+                            "% 与之前重复，可停止采纳并冻结进入下一阶段。"
+                            if converged else
+                            "建议仍在演进（重合约 "+str(round(overlap*100))+"%），可继续精化。")}
     def decide(self, review_id, decision, comment=""):
         if decision not in ("ACCEPTED", "REJECTED"):
             raise ValueError("Invalid decision")
@@ -113,30 +175,42 @@ class StudioReviews:
                 json.dumps(sanitized,ensure_ascii=False)))
         start=time.monotonic()
         status,error,result,usage="FAILED",None,None,{}
-        try:
-            response, parsed = client.call_json(role, ROLES[role]+"\nProject data:\n"+json.dumps(sanitized,ensure_ascii=False),
-                                                system=SYSTEM, timeout_s=90)
-            if not isinstance(parsed,dict) or not isinstance(parsed.get("summary"),str):
-                raise ValueError("Model returned unexpected data")
-            findings = parsed.get("findings",[])
-            steps = parsed.get("next_steps",[])
-            if not isinstance(findings,list) or not isinstance(steps,list):
-                raise ValueError("Model returned unexpected data")
-            result = {
-                "summary": parsed["summary"][:3000],
-                "findings": [{k:str(f.get(k,""))[:1000] for k in ("requirement_id","issue","suggestion")}
-                             for f in findings[:12] if isinstance(f,dict)],
-                "next_steps":[s[:1000] for s in steps[:8] if isinstance(s,str)],
-                "call_id": response.call_id,
-                "request_ref": response.record.request_ref,
-                "response_ref": response.record.response_ref,
-                "finish_reason":response.finish_reason,
-            }
-            usage = {k:v for k,v in response.usage.items() if isinstance(v,int)}
-            status = "SUCCEEDED"
-        except Exception as exc:
-            # No provider response body or credentials in client-visible errors.
-            error = "模型调用或结构化响应校验失败。请检查 API 配置、额度、网络及模型 JSON 输出；错误类型："+type(exc).__name__
+        attempts=0
+        prompt=ROLES[role]+"\nProject data:\n"+json.dumps(sanitized,ensure_ascii=False)
+        for attempt in range(REVIEW_MAX_ATTEMPTS):
+            attempts=attempt+1
+            try:
+                response, parsed = client.call_json(role, prompt, system=SYSTEM, timeout_s=90)
+                if not isinstance(parsed,dict) or not isinstance(parsed.get("summary"),str):
+                    raise ValueError("Model returned unexpected data")
+                findings = parsed.get("findings",[])
+                steps = parsed.get("next_steps",[])
+                if not isinstance(findings,list) or not isinstance(steps,list):
+                    raise ValueError("Model returned unexpected data")
+                result = {
+                    "summary": parsed["summary"][:3000],
+                    "findings": [{k:str(f.get(k,""))[:1000] for k in ("requirement_id","issue","suggestion")}
+                                 for f in findings[:12] if isinstance(f,dict)],
+                    "next_steps":[s[:1000] for s in steps[:8] if isinstance(s,str)],
+                    "call_id": response.call_id,
+                    "request_ref": response.record.request_ref,
+                    "response_ref": response.record.response_ref,
+                    "finish_reason":response.finish_reason,
+                }
+                usage = {k:v for k,v in response.usage.items() if isinstance(v,int)}
+                status = "SUCCEEDED"
+                break
+            except SandboxTimeoutError:
+                # 临时性 5xx/429/连接抖动：指数退避后重试，复用同一条评审记录。
+                if attempt < REVIEW_MAX_ATTEMPTS-1:
+                    time.sleep(REVIEW_RETRY_BACKOFF_S[attempt])
+                    continue
+                error = ("模型网关临时不可用，已重试 "+str(attempts)+" 次仍失败。"
+                         "请稍后重试此角色；若持续失败请检查 API 配置、额度与网络。")
+            except Exception as exc:
+                # No provider response body or credentials in client-visible errors.
+                error = "模型调用或结构化响应校验失败。请检查 API 配置、额度、网络及模型 JSON 输出；错误类型："+type(exc).__name__
+                break
         duration=int((time.monotonic()-start)*1000)
         with self._db() as db:
             db.execute("""UPDATE studio_reviews SET status=?,duration_ms=?,result_json=?,usage_json=?,error=? WHERE review_id=?""",

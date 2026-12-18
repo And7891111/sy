@@ -1,0 +1,317 @@
+{
+  "graph_id": "BRIEF-Q0PGZA-GRAPH",
+  "version": "1.0",
+  "name": "校园学习笔记分享原型",
+  "source": "结构化输入 · 规则规划草案",
+  "brief_id": "BRIEF-Q0PGZA",
+  "template_id": "TPL-CONTENT-COMMUNITY-WORKFLOW",
+  "template_version": "3.0",
+  "tasks": [
+    {
+      "task_id": "REQ-BASE",
+      "title": "需求基线整理",
+      "role": "requirement",
+      "dependencies": [],
+      "priority": 10,
+      "deliverable": "需求规格草案",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003"
+      ],
+      "acceptance_criteria": "需求 ID、验收条件、范围完整",
+      "description": "开发一套校园学习经验分享平台，学生可以发布学习笔记、浏览内容并收藏。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 35,
+      "y": 48
+    },
+    {
+      "task_id": "REVIEW-REQ",
+      "title": "人工确认需求基线",
+      "role": "reviewer",
+      "dependencies": [
+        "REQ-BASE"
+      ],
+      "priority": 10,
+      "deliverable": "批准或退回的记录",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003"
+      ],
+      "acceptance_criteria": "由用户确认需求与验收编号",
+      "description": "未确认不得进入正式执行。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 258,
+      "y": 48
+    },
+    {
+      "task_id": "ARC-01",
+      "title": "架构与 Design Spec",
+      "role": "architect",
+      "dependencies": [
+        "REVIEW-REQ"
+      ],
+      "priority": 10,
+      "deliverable": "设计规格",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003"
+      ],
+      "acceptance_criteria": "设计覆盖全部需求并记录接口及约束",
+      "description": "只使用测试数据；UI 为原创设计；先完成可运行的最小版本。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 481,
+      "y": 48
+    },
+    {
+      "task_id": "PM-01",
+      "title": "WBS / DAG 规划",
+      "role": "decomposer",
+      "dependencies": [
+        "ARC-01"
+      ],
+      "priority": 10,
+      "deliverable": "WBS、DAG 与任务依赖",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003"
+      ],
+      "acceptance_criteria": "每项需求关联开发和测试任务",
+      "description": "根据已确认规格生成计划。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 481,
+      "y": 222
+    },
+    {
+      "task_id": "QA-PRE",
+      "title": "执行前质量门禁",
+      "role": "quality-gate",
+      "dependencies": [
+        "PM-01"
+      ],
+      "priority": 10,
+      "deliverable": "预检报告",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003"
+      ],
+      "acceptance_criteria": "依赖无环；需求可追踪；测试和交付标准完整",
+      "description": "P3 检查规划证据；通过后才进入执行。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 258,
+      "y": 222
+    },
+    {
+      "task_id": "DEV-001",
+      "title": "开发 · 笔记发布与编辑",
+      "role": "developer",
+      "dependencies": [
+        "QA-PRE"
+      ],
+      "priority": 10,
+      "deliverable": "源代码 / 实现产物",
+      "requirement_ids": [
+        "REQ-001"
+      ],
+      "acceptance_criteria": "填写标题正文后可以发布；作者能修改自己的示例笔记。",
+      "description": "实现：笔记发布与编辑",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 35,
+      "y": 222
+    },
+    {
+      "task_id": "TEST-001",
+      "title": "验证 · 笔记发布与编辑",
+      "role": "tester",
+      "dependencies": [
+        "DEV-001"
+      ],
+      "priority": 10,
+      "deliverable": "测试报告与验收证据",
+      "requirement_ids": [
+        "REQ-001"
+      ],
+      "acceptance_criteria": "AC-001：填写标题正文后可以发布；作者能修改自己的示例笔记。",
+      "description": "记录通过/失败及可复现证据。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 35,
+      "y": 396
+    },
+    {
+      "task_id": "DEV-002",
+      "title": "开发 · 笔记列表与分类筛选",
+      "role": "developer",
+      "dependencies": [
+        "QA-PRE"
+      ],
+      "priority": 10,
+      "deliverable": "源代码 / 实现产物",
+      "requirement_ids": [
+        "REQ-002"
+      ],
+      "acceptance_criteria": "首页按最新发布时间展示笔记；切换分类仅显示对应笔记。",
+      "description": "实现：笔记列表与分类筛选",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 258,
+      "y": 396
+    },
+    {
+      "task_id": "TEST-002",
+      "title": "验证 · 笔记列表与分类筛选",
+      "role": "tester",
+      "dependencies": [
+        "DEV-002"
+      ],
+      "priority": 10,
+      "deliverable": "测试报告与验收证据",
+      "requirement_ids": [
+        "REQ-002"
+      ],
+      "acceptance_criteria": "AC-002：首页按最新发布时间展示笔记；切换分类仅显示对应笔记。",
+      "description": "记录通过/失败及可复现证据。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 481,
+      "y": 396
+    },
+    {
+      "task_id": "DEV-003",
+      "title": "开发 · 收藏与取消收藏",
+      "role": "developer",
+      "dependencies": [
+        "QA-PRE"
+      ],
+      "priority": 10,
+      "deliverable": "源代码 / 实现产物",
+      "requirement_ids": [
+        "REQ-003"
+      ],
+      "acceptance_criteria": "点击收藏后出现在个人收藏列表；取消后立即移除。",
+      "description": "实现：收藏与取消收藏",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 481,
+      "y": 570
+    },
+    {
+      "task_id": "TEST-003",
+      "title": "验证 · 收藏与取消收藏",
+      "role": "tester",
+      "dependencies": [
+        "DEV-003"
+      ],
+      "priority": 10,
+      "deliverable": "测试报告与验收证据",
+      "requirement_ids": [
+        "REQ-003"
+      ],
+      "acceptance_criteria": "AC-003：点击收藏后出现在个人收藏列表；取消后立即移除。",
+      "description": "记录通过/失败及可复现证据。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 258,
+      "y": 570
+    },
+    {
+      "task_id": "CONTENT-CHECK",
+      "title": "内容流程与发布验收",
+      "role": "tester",
+      "dependencies": [
+        "TEST-001",
+        "TEST-002",
+        "TEST-003"
+      ],
+      "priority": 10,
+      "deliverable": "内容发布验证报告",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003"
+      ],
+      "acceptance_criteria": "记录专项验证的真实结果",
+      "description": "模板专属检查",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 35,
+      "y": 570
+    },
+    {
+      "task_id": "QA-FINAL",
+      "title": "产物质量验收",
+      "role": "quality-gate",
+      "dependencies": [
+        "TEST-001",
+        "TEST-002",
+        "TEST-003",
+        "CONTENT-CHECK"
+      ],
+      "priority": 10,
+      "deliverable": "门禁结论与追溯矩阵",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003"
+      ],
+      "acceptance_criteria": "全部功能验收证据齐全；失败项记录返工建议",
+      "description": "由 P3 评审测试报告。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 35,
+      "y": 744
+    },
+    {
+      "task_id": "RELEASE",
+      "title": "人工验收与交付",
+      "role": "reviewer",
+      "dependencies": [
+        "QA-FINAL"
+      ],
+      "priority": 10,
+      "deliverable": "交付清单及审批记录",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003"
+      ],
+      "acceptance_criteria": "用户确认验收结果和交付项",
+      "description": "人工审批，未通过不得交付。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 258,
+      "y": 744
+    },
+    {
+      "task_id": "OBS-01",
+      "title": "观测数据与复盘",
+      "role": "observer",
+      "dependencies": [
+        "RELEASE"
+      ],
+      "priority": 10,
+      "deliverable": "执行记录、失败原因与改进建议",
+      "requirement_ids": [
+        "REQ-001",
+        "REQ-002",
+        "REQ-003"
+      ],
+      "acceptance_criteria": "可定位到节点、尝试编号和证据引用",
+      "description": "汇总各阶段真实记录。",
+      "status": "PLANNED",
+      "model_profile": "default",
+      "x": 481,
+      "y": 744
+    }
+  ]
+}

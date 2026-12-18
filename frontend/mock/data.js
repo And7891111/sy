@@ -12,13 +12,10 @@
  *   需求录入页   -> TASK_GRAPH.tasks[0]（title / deliverable）
  *   规格确认页   -> TASK_GRAPH.tasks[1]（title / deliverable）
  *   任务看板页   -> TASK_GRAPH.tasks[].status + SCHEDULE_RESULT
- *   任务图页     -> TASK_GRAPH.tasks[].task_id / dependencies / status
- *   日志页       -> RUNTIME_EVENTS + RUN_RECORD.node_runs
- *   测试与追踪页 -> VALIDATION_RESULT + RUN_RECORD.node_runs[].result / error
+ *   实时刷新     -> RUNTIME_EVENTS + RUN_RECORD.node_runs
  *   全局公共信息条 -> runMetaMock（P5-35，仅 mock 模式，不接后端）
  *   需求与规格页   -> requirementSpecMock（P5-32，仅 mock 模式，按钮只做 UI 回调）
  *   全局角色总览   -> agentRoleOverviewMock（P5-35，仅 mock 模式，只展示简短分工）
- *   评审编排页     -> designReviewMock（P5-33，仅 mock 模式，按钮只做 UI 回调）
  *   执行台页       -> executionConsoleMock（P5-34，仅 mock 模式，按钮只做 UI 回调）
  *   版本审计页     -> versionAuditMock（P5-34，仅 mock 模式，按钮只做 UI 回调）
  */
@@ -266,23 +263,6 @@
     }
   ];
 
-  var mermaidSource = [
-    '%% graph: G-P5-DEMO-001@1.0',
-    'flowchart LR',
-    '    N0["P5-REQ-001<br/>录入用户需求<br/>COMPLETED"]',
-    '    N1["P5-SPEC-001<br/>确认规格<br/>COMPLETED"]',
-    '    N2["P5-DECOMP-001<br/>分解任务图<br/>COMPLETED"]',
-    '    N3["P5-EXEC-001<br/>模拟执行节点<br/>READY"]',
-    '    N4["P5-LOG-001<br/>采集运行日志<br/>WAITING"]',
-    '    N5["P5-TRACE-001<br/>测试与追踪核对<br/>PLANNED"]',
-    '    N0 --> N1',
-    '    N1 --> N2',
-    '    N2 --> N3',
-    '    N3 --> N4',
-    '    N4 --> N5',
-    ''
-  ].join('\n');
-
   var qualityResult = {
     plan: {
       decision: 'PASS',
@@ -325,25 +305,6 @@
       },
       transition: 'APPROVE'
     }
-  };
-
-  var errorSnapshot = {
-    code: 'CYCLIC_DEPENDENCY',
-    message: '任务依赖存在环，后继节点已阻塞',
-    details: {
-      cycle_task_ids: ['P5-EXEC-001', 'P5-LOG-001'],
-      task_id: 'P5-LOG-001',
-      missing_dependency_id: 'P5-EXEC-001',
-      has_partial_spec: true,
-      has_partial_tasks: true,
-      first_failure_log: 'LOG-P5-000011'
-    },
-    attempt_no: 2,
-    retry_limit: 2,
-    warnings: [
-      '依赖任务 P5-EXEC-001 尚未完成',
-      '规格仅部分确认，产物可能不完整'
-    ]
   };
 
   var qualityTraceMatrix = [
@@ -790,50 +751,6 @@
     }
   };
 
-  var reviewEvents = [
-    {
-      event_id: 'R-P5-DEMO-001-000012', run_id: 'R-P5-DEMO-001', sequence: 12,
-      event_type: 'REVIEW_STARTED', timestamp: '2026-11-22T09:10:00.000Z',
-      task_id: 'P5-EXEC-001',
-      payload: { session_id: 'RS-001', reviewer_ids: ['reviewer-qa', 'reviewer-arch', 'reviewer-pm'], attempt_no: 1 },
-      state: { status: 'REVIEW' }, evidence_refs: [], operator: '系统', operation_result: 'STARTED'
-    },
-    {
-      event_id: 'R-P5-DEMO-001-000013', run_id: 'R-P5-DEMO-001', sequence: 13,
-      event_type: 'REVIEW_OPINION', timestamp: '2026-11-22T09:11:00.000Z',
-      task_id: 'P5-EXEC-001',
-      payload: {
-        session_id: 'RS-001', reviewer_id: 'reviewer-qa',
-        opinion: { decision: 'PASS', severity: 'INFO', reason: '证据齐全', confidence: 0.92, evidence_refs: ['E-02'], suggested_fix: '' }
-      },
-      state: { status: 'REVIEW' }, evidence_refs: ['E-02'], operator: 'reviewer-qa', operation_result: 'PASS'
-    },
-    {
-      event_id: 'R-P5-DEMO-001-000014', run_id: 'R-P5-DEMO-001', sequence: 14,
-      event_type: 'REVIEW_CONSENSUS', timestamp: '2026-11-22T09:12:00.000Z',
-      task_id: 'P5-EXEC-001',
-      payload: {
-        session_id: 'RS-001',
-        consensus: { decision: 'APPROVE', score: 92, votes: 3, dissent: [] }
-      },
-      state: { status: 'COMPLETED' }, evidence_refs: ['E-02'], operator: '系统', operation_result: 'APPROVED'
-    },
-    {
-      event_id: 'R-P5-DEMO-001-000015', run_id: 'R-P5-DEMO-001', sequence: 15,
-      event_type: 'CHECKPOINT_RESTORED', timestamp: '2026-11-22T09:13:00.000Z',
-      task_id: 'P5-EXEC-001',
-      payload: { checkpoint_id: 'CP-001', seed: 'restore-after-timeout' },
-      state: { status: 'READY' }, evidence_refs: ['E-01'], operator: '演示操作员', operation_result: 'RESTORED'
-    },
-    {
-      event_id: 'R-P5-DEMO-001-000016', run_id: 'R-P5-DEMO-001', sequence: 16,
-      event_type: 'HUMAN_APPROVAL_RECORDED', timestamp: '2026-11-22T09:14:00.000Z',
-      task_id: 'P5-EXEC-001',
-      payload: { approval_id: 'HA-001', decision: 'APPROVE' },
-      state: { status: 'COMPLETED' }, evidence_refs: [], operator: '演示操作员', operation_result: 'APPROVED'
-    }
-  ];
-
   var loopRounds = [
     {
       round_no: 1,
@@ -948,18 +865,6 @@
       seed_sources: [{ seed_id: 'S-001', source: '人工处理意见：缩短超时窗口并重试' }],
       note: '检查点恢复后重新执行'
     }
-  ];
-
-  var p6Artifacts = [
-    { artifact_id: 'A-01', run_id: 'R-P5-DEMO-001', node_id: 'P5-EXEC-001', attempt_no: 1, reference: 'artifacts/nodes/P5-EXEC-001/attempt-1.md', kind: 'output', summary: '失败产物' },
-    { artifact_id: 'A-02', run_id: 'R-P5-DEMO-001', node_id: 'P5-EXEC-001', attempt_no: 2, reference: 'artifacts/nodes/P5-EXEC-001/attempt-2.md', kind: 'output', summary: '重试成功产物' },
-    { artifact_id: 'A-03', run_id: 'R-P5-DEMO-001', node_id: 'P5-EXEC-001', attempt_no: 2, reference: 'artifacts/runs/R-P5-DEMO-001/P5-EXEC-001/attempt-2/reports/verification.md', kind: 'verification', summary: '验证报告' }
-  ];
-
-  var p6Evidence = [
-    { id: 'E-01', run_id: 'R-P5-DEMO-001', reference: 'artifacts/evidence/E-01.json', evidence_type: 'failure', summary: '首次失败的错误摘要' },
-    { id: 'E-02', run_id: 'R-P5-DEMO-001', reference: 'artifacts/evidence/E-02.json', evidence_type: 'artifact', summary: '重试成功产物' },
-    { id: 'LOG-04', run_id: 'R-P5-DEMO-001', reference: 'artifacts/runs/R-P5-DEMO-001/logs/run.log#4', evidence_type: 'log', summary: '错误日志：AGENT_TIMEOUT' }
   ];
 
   var proposalReviews = [
@@ -1090,27 +995,21 @@
   var mock = deepFreeze({
     TASK_GRAPH: taskGraph,
     SCHEDULE_RESULT: scheduleResult,
-    VALIDATION_RESULT: validationResult,
     RUN_RECORD: runRecord,
     RUNTIME_EVENTS: runtimeEvents,
-    MERMAID_SOURCE: mermaidSource,
     QUALITY_RESULT: qualityResult,
     QUALITY_TRACE_MATRIX: qualityTraceMatrix,
-    ERROR_SNAPSHOT: errorSnapshot,
     runMetaMock: runMetaMock,
     agentRoleOverviewMock: agentRoleOverviewMock,
     requirementSpecMock: requirementSpecMock,
     designReviewMock: designReviewMock,
     executionConsoleMock: executionConsoleMock,
     versionAuditMock: versionAuditMock,
-    REVIEW_EVENTS: reviewEvents,
     LOOP_ROUNDS: loopRounds,
     VERSION_SNAPSHOT: versionSnapshot,
     QUALITY_HISTORY: qualityHistory,
     ATTEMPT_LEDGER: attemptLedger,
     CHECKPOINTS: checkpoints,
-    P6_ARTIFACTS: p6Artifacts,
-    P6_EVIDENCE: p6Evidence,
     PROPOSAL_REVIEWS: proposalReviews,
     CRITIQUES: critiques,
     DECOMPOSITION_RESULT: decompositionResult,

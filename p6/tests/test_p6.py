@@ -83,6 +83,62 @@ def test_ingest_demo_populates_p6_store(tmp_path):
     store.close()
 
 
+def test_spec_confirm_persists_and_is_idempotent(tmp_path, monkeypatch):
+    monkeypatch.delenv("P6_API_TOKEN", raising=False)
+    store = P6Store(tmp_path / "specs.sqlite3")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(store))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    pending = {
+        "spec_id": "SPEC-HTTP-001",
+        "task_id": "T-001",
+        "title": "校园二手物品平台",
+        "confirmed_at": "2026-12-07T00:00:00+00:00",
+        "stages": [{"stage_id": "S-1"}],
+        "requirement_baseline": {"baseline_status": "CONFIRMED"},
+    }
+
+    def post(payload):
+        request = urllib.request.Request(
+            base + "/api/specs/confirm",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    try:
+        payload = dict(pending)
+        first = post(payload)
+        assert first["ok"] is True
+        assert first["confirmed_at"] == payload["confirmed_at"]
+
+        payload["title"] = "重复确认"
+        second = post(payload)
+        assert second["ok"] is True
+        assert second["confirmed_at"] == payload["confirmed_at"]
+
+        with urllib.request.urlopen(base + "/api/specs/confirm", timeout=5) as response:
+            listed = json.loads(response.read().decode("utf-8"))
+        assert [item["spec_id"] for item in listed["specs"]] == ["SPEC-HTTP-001"]
+        assert listed["specs"][0]["title"] == "重复确认"
+        assert listed["specs"][0]["stages"] == [{"stage_id": "S-1"}]
+        assert listed["specs"][0]["requirement_baseline"] == {"baseline_status": "CONFIRMED"}
+
+        with urllib.request.urlopen(
+            base + "/api/specs/SPEC-HTTP-001", timeout=5
+        ) as response:
+            detail = json.loads(response.read().decode("utf-8"))
+        assert detail["spec"]["spec_id"] == "SPEC-HTTP-001"
+        assert store.counts()["spec_confirmations"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        store.close()
+
+
 def test_api_health_and_runs(tmp_path, monkeypatch):
     monkeypatch.delenv("P6_API_TOKEN", raising=False)
     store = P6Store(tmp_path / "api.sqlite3")

@@ -32,7 +32,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     serve_cmd.add_argument("--db", default=None)
     serve_cmd.add_argument("--host", default="127.0.0.1")
     serve_cmd.add_argument("--port", type=int, default=DEFAULT_PORT)
-    serve_cmd.add_argument("--allow-port-fallback", action="store_true", help="端口已被占用时使用可用端口")
     serve_cmd.add_argument("--open", action="store_true", help="启动后打开浏览器")
 
     verify_cmd = sub.add_parser("verify", help="自检 P6 持久化与 demo 摄入")
@@ -62,7 +61,6 @@ def main(argv: Sequence[str] | None = None) -> None:
             host=args.host,
             port=args.port,
             open_browser=args.open,
-            portable=args.allow_port_fallback,
         )
         return
 

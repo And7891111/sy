@@ -26,7 +26,6 @@
     taskGraph: '/task-graph',
     runRecord: '/run-record',
     nodeRecords: '/node-records',
-    mermaidSource: '/mermaid-source',
     qualityResult: '/quality-result',
     qualityTraceMatrix: '/quality-trace-matrix',
     errorSnapshot: '/error-snapshot',
@@ -51,11 +50,8 @@
     runRecord: P6_ROUTES.runRecord,
     nodeRecords: P6_ROUTES.nodeRecords,
     qualityResult: P6_ROUTES.qualityResult,
-    qualityTraceMatrix: P6_ROUTES.qualityTraceMatrix,
-    errorSnapshot: P6_ROUTES.errorSnapshot,
     artifacts: P6_ROUTES.artifacts,
     evidenceSearch: P6_ROUTES.evidenceSearch,
-    mermaidSource: P6_ROUTES.mermaidSource,
     doctor: P6_ROUTES.doctor,
     ingest: P6_ROUTES.ingest,
     interventions: P6_ROUTES.interventions,
@@ -152,30 +148,9 @@
     return mockValue('SCHEDULE_RESULT')();
   }
 
-  function getMermaidSource() {
-    if (mode === 'mock') return mockValue('MERMAID_SOURCE')();
-    return requestRun(P6_ROUTES.mermaidSource).then(function (payload) {
-      return payload && typeof payload.source === 'string' ? payload.source : '';
-    });
-  }
-
   function getQualityResult() {
     if (mode === 'mock') return mockValue('QUALITY_RESULT')();
     return requestRun(P6_ROUTES.qualityResult);
-  }
-
-  function getQualityTraceMatrix() {
-    if (mode === 'mock') return mockValue('QUALITY_TRACE_MATRIX')();
-    return requestRun(P6_ROUTES.qualityTraceMatrix).then(function (payload) {
-      return payload && payload.matrix ? payload.matrix : payload;
-    });
-  }
-
-  function getErrorSnapshot() {
-    if (mode === 'mock') return mockValue('ERROR_SNAPSHOT')();
-    return requestRun(P6_ROUTES.errorSnapshot).then(function (payload) {
-      return payload && payload.events ? payload.events : payload;
-    });
   }
 
   function getHealth() {
@@ -219,17 +194,6 @@
   function getDoctor() {
     if (mode === 'mock') return Promise.resolve({ ok: true, db: 'mock', counts: {} });
     return request(P6_ROUTES.doctor);
-  }
-
-  function getReviewEvents() {
-    if (mode === 'mock') return Promise.resolve(getMock().REVIEW_EVENTS || []);
-    return getEventList().then(function (events) {
-      return (events || []).filter(function (event) {
-        return String(event.event_type || '').indexOf('REVIEW') === 0 ||
-          String(event.event_type || '') === 'CHECKPOINT_RESTORED' ||
-          String(event.event_type || '') === 'HUMAN_APPROVAL_RECORDED';
-      });
-    });
   }
 
   function getLoopRounds() {
@@ -363,17 +327,13 @@
     getEventList: getEventList,
     getNodeRecords: getNodeRecords,
     getScheduleResult: getScheduleResult,
-    getMermaidSource: getMermaidSource,
     getQualityResult: getQualityResult,
-    getQualityTraceMatrix: getQualityTraceMatrix,
-    getErrorSnapshot: getErrorSnapshot,
     getHealth: getHealth,
     getRuns: getRuns,
     getRunDetail: getRunDetail,
     getArtifacts: getArtifacts,
     searchEvidence: searchEvidence,
     getDoctor: getDoctor,
-    getReviewEvents: getReviewEvents,
     getLoopRounds: getLoopRounds,
     getVersionSnapshot: getVersionSnapshot,
     getQualityHistory: getQualityHistory,

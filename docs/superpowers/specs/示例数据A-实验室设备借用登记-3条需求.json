@@ -1,0 +1,46 @@
+{
+  "name": "实验室设备借用登记",
+  "goal": "开发一套实验室设备借用登记原型，师生可查询设备、登记借用并确认归还。",
+  "users": "在校师生、实验室管理员",
+  "constraints": "只使用模拟设备数据；本地演示版；先完成最小可运行版本。",
+  "template": "标准软件工程",
+  "features": [
+    {
+      "name": "设备目录查询",
+      "acceptance": "输入关键词可查询设备；列表显示设备名称、编号和当前可借状态。"
+    },
+    {
+      "name": "借用登记",
+      "acceptance": "选择可借设备并填写借用日期后登记成功；同一设备同一天不能重复登记。"
+    },
+    {
+      "name": "归还确认",
+      "acceptance": "管理员确认归还后设备状态变为可借；归还记录可查询。"
+    }
+  ],
+  "brief_id": "BRIEF-2AFIKD",
+  "project_name": "实验室设备借用登记",
+  "target_users": "在校师生、实验室管理员",
+  "template_id": "TPL-SE-WORKFLOW",
+  "template_version": "3.0",
+  "requirements": [
+    {
+      "requirement_id": "REQ-001",
+      "acceptance_id": "AC-001",
+      "title": "设备目录查询",
+      "acceptance_criteria": "输入关键词可查询设备；列表显示设备名称、编号和当前可借状态。"
+    },
+    {
+      "requirement_id": "REQ-002",
+      "acceptance_id": "AC-002",
+      "title": "借用登记",
+      "acceptance_criteria": "选择可借设备并填写借用日期后登记成功；同一设备同一天不能重复登记。"
+    },
+    {
+      "requirement_id": "REQ-003",
+      "acceptance_id": "AC-003",
+      "title": "归还确认",
+      "acceptance_criteria": "管理员确认归还后设备状态变为可借；归还记录可查询。"
+    }
+  ]
+}

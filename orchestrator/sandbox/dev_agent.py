@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
 
 from orchestrator.sandbox.ai_client import AIClient, role_profile
@@ -117,6 +117,7 @@ class Implementation:
     notes: str = ""
     mode: str = "mock"
     attempt_no: int = 1
+    usage: dict[str, int] = field(default_factory=dict)
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -228,6 +229,8 @@ class DevAgent:
             implementation = _implementation_from_payload(
                 task, payload, attempt_no, response.mode, str(response.call_id)
             )
+            if response.usage:
+                implementation = replace(implementation, usage=dict(response.usage))
             # 真实模式同样支持演示用失败注入：让"首次失败 → 退回 → 重试"
             # 在真实模型产物上也能稳定复现，而不是靠碰运气等模型写错。
             defect = self.defect_for(task.task_id, attempt_no)
@@ -361,6 +364,7 @@ def _implement_prompt(
         '{"files":[{"path":"app/x.py","content":"..."}],"notes":""} '
         '或 {"patch":"--- a/app/x.py\\n+++ b/app/x.py\\n@@ -1,1 +1,1 @@\\n-旧\\n+新","notes":""}。'
         "路径必须相对工作区根目录；只写本任务负责的文件；"
+        "每次最多输出 3 个文件，每个文件保持最小可运行实现，避免超长输出导致 JSON 截断；"
         "引用的模块必须在工作区已有文件或本次产出之内；"
         "只能使用上游模块清单里真实存在的名称，禁止臆造函数名或类名；"
         "测试文件用 TEST_IDS 声明覆盖的测试编号。"

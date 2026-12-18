@@ -3,10 +3,17 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 import sqlite3
 from uuid import uuid4
 
-from .acceptance_suite import FIXTURES, SUITE_ID, run_campus_registration
+from .acceptance_suite import (
+    FIXTURES,
+    SUITE_ID,
+    WORKSPACE_SUITE_ID,
+    run_campus_registration,
+    run_workspace_checks,
+)
 
 
 def now():
@@ -230,6 +237,15 @@ class WorkflowTrials:
                 key = record["failed_node"]
                 self.event(record, "TEST_RETRY", key, fixture=fixture)
                 self.run_test(record, key, fixture)
+            elif action == "retry_dev" and status == "FAILED":
+                key = record["failed_node"]
+                node = record["nodes"][key]
+                node["status"] = "PENDING"
+                node.pop("implementation", None)
+                record.pop("failed_node", None)
+                record["status"] = "RUNNING"
+                self.event(record, "DEV_RETRY", key)
+                self.advance(record)
             elif action == "advance" and status in ("READY", "RUNNING"):
                 self.advance(record)
             else:
@@ -259,14 +275,78 @@ class WorkflowTrials:
                 record["waiting_node"] = key
                 self.event(record, "HUMAN_GATE", key)
                 break
-            if task.get("test_suite") == SUITE_ID:
-                self.run_test(record, key, record.get("fixture", "healthy"))
+            if task["role"] == "tester" or task.get("test_suite") == SUITE_ID:
+                if task.get("test_suite") == SUITE_ID:
+                    self.run_test(record, key, record.get("fixture", "healthy"))
+                else:
+                    workspace_ref = ""
+                    for dep in task.get("dependencies", ()):
+                        upstream = nodes.get(dep, {})
+                        workspace_ref = (upstream.get("implementation") or {}).get("workspace", "")
+                        if workspace_ref:
+                            break
+                    self.run_workspace_test(record, key, workspace_ref)
                 if record["status"] == "FAILED_TEST":
                     break
                 continue
-            node.update(status="PASSED", finished_at=now(),
-                        evidence="依赖已通过，角色与计划交付物已登记。")
-            self.event(record, "NODE_CHECKED", key)
+            evidence = "依赖已通过，角色与计划交付物已登记。"
+            if task["role"] == "developer" and os.environ.get("P6_DEV_AGENT") == "1":
+                try:
+                    from types import SimpleNamespace
+                    from orchestrator.sandbox.dev_agent import DevAgent
+                    from orchestrator.sandbox.workspace import RunWorkspace
+
+                    agent = DevAgent()
+                    proxy = SimpleNamespace(
+                        task_id=key, title=task.get("title", ""),
+                        role=task.get("role", "developer"),
+                        deliverable=task.get("deliverable", ""),
+                        requirements=tuple(task.get("requirement_ids", ())),
+                        acceptance_criteria=tuple(
+                            task.get("acceptance_criteria", ())
+                            if isinstance(task.get("acceptance_criteria"), (list, tuple))
+                            else [task.get("acceptance_criteria", "")]
+                        ),
+                        dependencies=tuple(task.get("dependencies", ())),
+                        priority=task.get("priority", 10),
+                    )
+                    workspace = RunWorkspace(
+                        run_id=record["id"], task_id=key, attempt_no=1
+                    )
+                    implementation = agent.implement(
+                        proxy, workspace, attempt_no=1,
+                        spec_summary=record["version"]["snapshot"].get("name", ""),
+                        design_summary=record["version"]["snapshot"].get("graph_id", ""),
+                        test_ids=tuple(
+                            dep for dep in task.get("dependencies", ())
+                            if dep.startswith("TEST-")
+                        ),
+                    )
+                    node["implementation"] = {
+                        "mode": implementation.mode,
+                        "notes": implementation.notes,
+                        "files": [
+                            {"path": c.path, "rationale": c.rationale}
+                            for c in implementation.files
+                        ],
+                        "workspace": workspace.ref(workspace.workspace_dir),
+                        "usage": dict(implementation.usage),
+                    }
+                    evidence = "开发 Agent 已生成 " + str(len(implementation.files)) + " 个文件：" + ", ".join(c.path for c in implementation.files[:4])
+                    node.update(status="PASSED", finished_at=now(), evidence=evidence)
+                    self.event(record, "NODE_CHECKED", key,
+                               usage=dict(implementation.usage))
+                except Exception as exc:
+                    evidence = "开发 Agent 调用失败：" + type(exc).__name__ + ": " + str(exc)
+                    node.update(status="FAILED", finished_at=now(), evidence=evidence)
+                    record["failed_node"] = key
+                    record["status"] = "FAILED"
+                    self.event(record, "DEV_FAILED", key,
+                               error_type=type(exc).__name__, error=str(exc))
+                    break
+            else:
+                node.update(status="PASSED", finished_at=now(), evidence=evidence)
+                self.event(record, "NODE_CHECKED", key)
 
 
     def run_test(self, record, node_id, fixture):
@@ -287,3 +367,129 @@ class WorkflowTrials:
         else:
             record["failed_node"] = node_id
             record["status"] = "FAILED_TEST"
+
+    def run_workspace_test(self, record, node_id, workspace_ref):
+        """对开发产物工作区跑真实编译与 pytest，不写假绿灯。"""
+        node = record["nodes"][node_id]
+        started = now()
+        report = run_workspace_checks(workspace_ref)
+        attempts = node.setdefault("test_attempts", [])
+        attempt = {"attempt_no": len(attempts) + 1, "started_at": started,
+                   "finished_at": now(), **report}
+        attempts.append(attempt)
+        passed_cases = sum(1 for case in report.get("cases", []) if case.get("passed"))
+        total_cases = len(report.get("cases", []))
+        case_names = "/".join(
+            f"{case['name']}:{'通过' if case.get('passed') else '失败'}"
+            for case in report.get("cases", [])
+        )
+        evidence = f"工作区真实验收：{case_names}（{passed_cases}/{total_cases}）"
+        if report.get("error"):
+            evidence += "；" + report["error"]
+        node.update(status="PASSED" if report["passed"] else "FAILED_TEST",
+                    finished_at=attempt["finished_at"], evidence=evidence)
+        self.event(record, "TEST_PASSED" if report["passed"] else "TEST_FAILED", node_id,
+                   attempt_no=attempt["attempt_no"], suite=report["suite"],
+                   duration_ms=report["duration_ms"])
+        if report["passed"]:
+            record.pop("failed_node", None)
+            record["status"] = "RUNNING"
+        else:
+            record["failed_node"] = node_id
+            record["status"] = "FAILED_TEST"
+
+
+def render_trial_log(trial):
+    """Render a real, human-readable log from persisted trial events and node evidence."""
+    if not isinstance(trial, dict):
+        raise ValueError("缺少试运行记录")
+    lines = [
+        "[TRIAL]",
+        "id=" + str(trial.get("id") or ""),
+        "name=" + str(trial.get("name") or ""),
+        "status=" + str(trial.get("status") or ""),
+        "mode=" + str(trial.get("mode") or ""),
+        "fixture=" + str(trial.get("fixture") or ""),
+        "revision=" + str(trial.get("revision") or ""),
+        "digest=" + str(trial.get("digest") or ""),
+        "created_at=" + str(trial.get("created_at") or ""),
+        "",
+        "[EVENTS]",
+    ]
+    for event in trial.get("events") or []:
+        details = []
+        for key in ("node_id", "review_id", "outcome", "attempt_no", "suite", "duration_ms", "fixture"):
+            if event.get(key) not in (None, ""):
+                details.append(key + "=" + str(event[key]))
+        extra = {key: value for key, value in event.items()
+                 if key not in {"seq", "time", "type", "node_id", "review_id", "outcome",
+                                "attempt_no", "suite", "duration_ms", "fixture"}}
+        if extra:
+            details.append("detail=" + encode(extra))
+        lines.append(" ".join([
+            "#" + str(event.get("seq") or ""),
+            str(event.get("time") or "-"),
+            str(event.get("type") or ""),
+        ] + details))
+
+    nodes = trial.get("nodes") or {}
+    tasks = ((trial.get("version") or {}).get("snapshot") or {}).get("tasks") or []
+    lines.extend(["", "[NODES]"])
+    for task in tasks:
+        task_id = task.get("task_id")
+        node = nodes.get(task_id) or {}
+        lines.append(" ".join([
+            str(task_id),
+            "title=" + str(task.get("title") or ""),
+            "role=" + str(task.get("role") or ""),
+            "status=" + str(node.get("status") or "PENDING"),
+            "started=" + str(node.get("started_at") or "-"),
+            "finished=" + str(node.get("finished_at") or "-"),
+        ]))
+        if node.get("evidence"):
+            lines.append("  evidence=" + str(node["evidence"]).replace("\n", " "))
+        implementation = node.get("implementation") or {}
+        if implementation:
+            files = ", ".join(str(item.get("path")) for item in implementation.get("files") or [])
+            lines.append("  implementation mode=" + str(implementation.get("mode") or "") +
+                         " files=" + (files or "-") +
+                         " workspace=" + str(implementation.get("workspace") or "-"))
+            usage = implementation.get("usage") or {}
+            if usage:
+                lines.append("  usage=" + encode(usage))
+        for attempt in node.get("test_attempts") or []:
+            lines.append("  test attempt=" + str(attempt.get("attempt_no")) +
+                         " fixture=" + str(attempt.get("fixture") or "") +
+                         " passed=" + str(bool(attempt.get("passed"))) +
+                         " duration_ms=" + str(attempt.get("duration_ms") or 0))
+            for case in attempt.get("cases") or []:
+                lines.append("    case " + str(case.get("name") or "") +
+                             " passed=" + str(bool(case.get("passed"))) +
+                             " expected=" + encode(case.get("expected")) +
+                             " actual=" + encode(case.get("actual")))
+            if attempt.get("error"):
+                lines.append("    error=" + str(attempt["error"]).replace("\n", " "))
+        for review in node.get("reviews") or []:
+            lines.append("  review id=" + str(review.get("review_id") or "") +
+                         " role=" + str(review.get("role") or "") +
+                         " status=" + str(review.get("status") or "") +
+                         " model=" + str(review.get("model") or "") +
+                         " duration_ms=" + str(review.get("duration_ms") or 0))
+            result = review.get("result") or {}
+            if result.get("summary"):
+                lines.append("    summary=" + str(result["summary"]).replace("\n", " "))
+            for finding in result.get("findings") or []:
+                lines.append("    finding=" + encode(finding))
+
+    passed = sum(1 for node in nodes.values() if node.get("status") == "PASSED")
+    lines.extend([
+        "",
+        "[SUMMARY]",
+        "nodes=" + str(len(nodes)),
+        "passed=" + str(passed),
+        "events=" + str(len(trial.get("events") or [])),
+        "waiting_node=" + str(trial.get("waiting_node") or ""),
+        "failed_node=" + str(trial.get("failed_node") or ""),
+        "",
+    ])
+    return "\n".join(lines)

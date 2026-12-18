@@ -13,7 +13,7 @@
     qa: ['质量检查','QA','orange','验收报告']
   };
   const clone = x => JSON.parse(JSON.stringify(x));
-  const KEY = 'taskflow.studio.v1', HIST = 'taskflow.studio.history.v1', MODEL = 'taskflow.studio.model.v1', INTAKE = 'taskflow.studio.intake.v1';
+  const KEY = 'taskflow.studio.v1', HIST = 'taskflow.studio.history.v1', MODEL = 'taskflow.studio.model.v1', INTAKE = 'taskflow.studio.intake.v1', SPEC = 'taskflow.studio.spec.v1';
   const safeRead = (k, fallback) => { try { return JSON.parse(global.localStorage.getItem(k)) || fallback; } catch (_) { return fallback; } };
   const safeWrite = (k,v) => { try {global.localStorage.setItem(k,JSON.stringify(v));return true;}catch(_){return false;} };
   const roleInfo = r => ROLE[r] || [r || '自定义节点','ND','blue','产物'];
@@ -78,7 +78,52 @@
   const root=doc.getElementById('studio-root');if(!root)return;
   let graph;try {graph=normalize(safeRead(KEY,seed()),safeRead(KEY,seed()).source);}catch(_){graph=seed();}
   let selected=graph.tasks[0]?.task_id||null,zoom=(global.innerWidth<1450?.85:1),tab='intake',dirty=false,simulation=null,notice='画布可以拖动节点；右侧编辑角色、依赖及交付物。',records=[],history=safeRead(HIST,[]),remoteRuns=[],remoteDetail=null,backendState='尚未检测';
+  let runtimeView=null; // 试运行可视化：{trialId,name,tasks,steps,index,timer,live}
+  const RT_LABELS={PENDING:'待调度',RUNNING:'执行中',WAITING_HUMAN:'人工门禁',PASSED:'通过',FAILED:'失败',FAILED_TEST:'测试失败',REJECTED:'驳回'};
   let intake=global.TaskflowIntake, intakeDraft=intake?safeRead(INTAKE,intake.initial()):null, intakePreview=null;
+  let specDraft=null, specBusy=false, specConfirmed=safeRead(SPEC,null), specMessage='先在「项目输入」生成需求与规划草案，再让 AI 讨论生成规格供你确认。';
+  let specDiscuss=null, specDiscussTimer=null, specRounds=[], specFeedback='', specAutoGenerate=false;
+  function stopSpecDiscussWatch(){if(specDiscussTimer){clearTimeout(specDiscussTimer);specDiscussTimer=null;}}
+  function specBriefFromConsensus(base,consensus){
+    if(!consensus||!Array.isArray(consensus.requirements)||!consensus.requirements.length)return base;
+    const reqs=consensus.requirements.map((r,i)=>({
+      requirement_id:r.requirement_id||('REQ-'+String(i+1).padStart(3,'0')),
+      acceptance_id:r.acceptance_id||('AC-'+String(i+1).padStart(3,'0')),
+      title:r.title||'',acceptance_criteria:r.acceptance||''}));
+    return {...base,requirements:reqs};
+  }
+  async function generateSpecDraft(){
+    if(specBusy||!specDiscuss||!specDiscuss.consensus)return;
+    const brief=briefForSpec();if(!brief)return;
+    specBusy=true;specMessage='';renderBody();
+    const effective=specBriefFromConsensus(brief,specDiscuss.consensus);
+    try{
+      const data=await liveRequest('/api/specs/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({brief:effective})});
+      specDraft=data.spec;
+      const cur=specRounds.find(r=>r.id===specDiscuss.id);if(cur)cur.spec_id=data.spec.spec_id;
+      specMessage='已依据第 '+(specDiscuss.revision||1)+' 轮讨论共识生成规格草案（'+(data.mode==='model'?'在线模型':'本地规则')+'），请核对；如有意见可在下方提出并重新生成。';
+    }catch(e){specDraft=null;specMessage='生成规格失败：'+e.message;}
+    finally{specBusy=false;renderBody();}
+  }
+  function watchSpecDiscuss(){
+    stopSpecDiscussWatch();
+    if(!specDiscuss||tab!=='spec')return;
+    if(['PROPOSING','CRITIQUING','SYNTHESIZING'].includes(specDiscuss.status)){
+      specDiscussTimer=setTimeout(async()=>{
+        try{
+          const u=await discussApi('/api/final/discussions/'+specDiscuss.id);
+          if(specDiscuss&&u.id===specDiscuss.id){
+            specDiscuss=u;
+            if(u.consensus&&!specRounds.some(r=>r.id===u.id))specRounds.push({id:u.id,revision:u.revision||1,feedback:u.feedback||'',consensus:u.consensus,spec_id:null});
+            const ready=u.consensus&&['AWAITING_APPROVAL','DESIGN_REVIEW','APPROVED'].includes(u.status);
+            if(specAutoGenerate&&ready){specAutoGenerate=false;if(tab==='spec')generateSpecDraft();return;}
+            if(tab==='spec')renderBody();
+          }
+        }catch(e){specMessage='讨论轮询失败：'+e.message;}
+      },700);
+    }
+  }
+  let deliveries=[], selectedDelivery=null;
   let profile=safeRead(MODEL,{provider:'DeepSeek',base:'https://api.deepseek.com/v1',model:'deepseek-chat'});
   if(!Array.isArray(history))history=[];
   const E=(tag,cls,txt)=>{const e=doc.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e;};
@@ -105,7 +150,7 @@
     graph.tasks.push({task_id:id,title:roleInfo(role)[0],role,dependencies:[],deliverable:roleInfo(role)[3],priority:10,description:'',acceptance_criteria:'',model_profile:'default',status:'PLANNED',x:x??(35+col*223),y:y??(48+row*174)});
     selected=id;mark('已添加节点 '+id+'，请设置上游依赖。');renderCanvas();renderInspector();
   }
-  function setTab(next){tab=next;renderBody();}
+  function setTab(next){if(tab==='spec'&&next!=='spec')stopSpecDiscussWatch();tab=next;renderBody();}
   function header(){
     clear(root);const head=E('div','studio-head'), text=E('div');
     append(text,E('div','studio-eyebrow','TASKFLOW / WORKFLOW DESIGN STUDIO'),E('div','studio-title','流程设计工作台'),E('div','studio-subtitle','设计、校验、观测 · 软件工程全生命周期'));
@@ -113,17 +158,20 @@
     append(action,btn('项目输入',()=>setTab('intake')),btn('保存草稿',save),btn('导出 JSON',()=>download('taskflow-workflow.json',JSON.stringify(graph,null,2)),'st-primary'));
     append(root,append(head,text,action));metrics=E('div','studio-overview');root.appendChild(metrics);
     renderMetrics();
-    const tabs=E('div','studio-tabs');[['intake','项目输入'],['live','真实模型评审'],['canvas','流程画布'],['trials','运行工作台'],['models','模型与 API'],['history','执行与历史']].forEach(([id,label])=>{const b=btn(label,id==='trials'?openTrials:()=>setTab(id),'st-tab'+(tab===id?' active':''));b.dataset.stTab=id;tabs.appendChild(b);});
+    const tabs=E('div','studio-tabs');[['discuss','Agent 讨论生成规格'],['intake','项目输入'],['spec','规格确认'],['live','真实模型评审'],['canvas','流程画布'],['trials','运行工作台'],['deliveries','历史任务'],['models','模型与 API'],['history','执行与历史']].forEach(([id,label])=>{const b=btn(label,id==='trials'?openTrials:()=>setTab(id),'st-tab'+(tab===id?' active':''));b.dataset.stTab=id;tabs.appendChild(b);});
     root.appendChild(tabs);body=E('div');root.appendChild(body);renderBody();
   }
   function renderBody(){
     root.querySelectorAll('[data-st-tab]').forEach(b=>b.classList.toggle('active',b.dataset.stTab===tab));
     clear(body);status=null;
+    if(tab==='discuss')return renderDiscuss();
     if(tab==='intake'&&intake)return renderIntake();
+    if(tab==='spec')return renderSpecConfirm();
     if(tab==='live')return renderLive();
     if(tab==='models')return renderModels();
     if(tab==='history')return renderHistory();
     if(tab==='trials')return renderTrials();
+    if(tab==='deliveries')return renderDeliveries();
     const toolbar=E('div','studio-toolbar'),tools=E('div','studio-tools');
     const input=E('input'); input.type='file'; input.accept='.json,application/json';input.hidden=true;
     input.addEventListener('change',async()=>{try{const f=input.files[0];if(f){graph=normalize(JSON.parse(await f.text()),'本地 JSON');selected=graph.tasks[0]?.task_id;records=[];mark('已导入本地 TaskGraph');renderBody();}}catch(e){notice='导入失败：'+e.message;renderStatus();}input.value='';});
@@ -164,6 +212,54 @@
     bindField(form,'项目目标 / 自然语言需求 *','goal','例如：开发一个用于校园社团沟通的网页应用，支持消息发送、查询和会话管理。',true);
     bindField(form,'目标用户','users','例如：学生、社团负责人');
     bindField(form,'技术约束与非功能需求','constraints','例如：使用测试数据、可本地启动、完成核心流程；不需要真实付款。',true);
+    const importInput=E('input');importInput.type='file';importInput.accept='.json,application/json';importInput.hidden=true;
+    importInput.addEventListener('change',async()=>{
+      try{
+        const file=importInput.files&&importInput.files[0];if(!file)return;
+        const raw=JSON.parse(await file.text());
+        if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('需求 JSON 必须是对象');
+        const template=intake.templates.some(t=>t.id===raw.template)?raw.template
+          :(intake.templates.find(t=>t.name===raw.template)||{}).id||intake.templates[0].id;
+        const features=Array.isArray(raw.features)?raw.features.map(f=>({name:String(f&&f.name||''),acceptance:String(f&&f.acceptance||'')})):[];
+        intakeDraft={name:String(raw.name||''),goal:String(raw.goal||''),users:String(raw.users||''),
+          constraints:String(raw.constraints||''),template,features};
+        const check=intake.validateBrief(intakeDraft);
+        safeWrite(INTAKE,intakeDraft);intakePreview=null;activeReviewBrief=null;
+        notice=check.valid?'已导入需求 JSON：'+(features.length)+' 条功能':'需求 JSON 已导入，但字段不完整：'+check.issues.join('；');
+        renderBody();
+      }catch(e){notice='导入需求 JSON 失败：'+e.message;renderStatus();}
+      importInput.value='';
+    });
+    append(form,btn('导入需求 JSON',()=>importInput.click()),importInput);
+    const aiWrap=E('div','st-intake-ai');
+    const aiText=E('textarea');aiText.rows=5;
+    aiText.placeholder='粘贴任意需求描述：一段话、PRD 摘录、会议纪要、用户故事都可以。AI 会整理成下面的需求与验收条件，整理后你仍可逐项修改。';
+    aiText.value=intakeDraft.source_text||'';
+    const doAiParse=async(aiButton)=>{
+      const source=aiText.value.trim();
+      if(source.length<10){notice='请先粘贴需求描述（至少 10 个字）';renderStatus();return;}
+      intakeDraft.source_text=source;safeWrite(INTAKE,intakeDraft);
+      if(aiButton.dataset.busy==='1')return;
+      aiButton.dataset.busy='1';aiButton.disabled=true;aiButton.textContent='整理中…';
+      try{
+        const r=await fetch('/api/studio/intake/parse',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({text:source})});
+        const data=await r.json().catch(()=>({}));
+        if(!r.ok||!data.ok)throw Error(data.error||('HTTP '+r.status));
+        const raw=data.raw||{};
+        intakeDraft={...intakeDraft,name:raw.name||'',goal:raw.goal||'',users:raw.users||'',
+          constraints:raw.constraints||'',template:raw.template||intakeDraft.template,
+          features:Array.isArray(raw.features)&&raw.features.length?raw.features.map(f=>({name:String(f.name||''),acceptance:String(f.acceptance||'')})):[{name:'',acceptance:''}]};
+        const check=intake.validateBrief(intakeDraft);
+        safeWrite(INTAKE,intakeDraft);intakePreview=null;activeReviewBrief=null;
+        notice=check.valid?'已按需求描述整理出 '+(intakeDraft.features.length)+' 条功能与验收条件，请逐项核对':'已整理需求，但仍有待补充字段：'+check.issues.join('；');
+        renderBody();
+      }catch(e){notice='AI 整理失败：'+e.message;renderStatus();}
+      finally{aiButton.dataset.busy='';aiButton.disabled=false;aiButton.textContent='AI 整理为需求清单';}
+    };
+    const aiButton=btn('AI 整理为需求清单',()=>doAiParse(aiButton),'st-primary');aiButton.dataset.busy='';
+    append(aiWrap,E('h4','','自由输入需求'),aiText,E('p','st-intake-hint','适合直接粘贴 PRD、会议纪要或一段自然语言描述；解析结果会填入下方表单，确认后再冻结规格。'),aiButton);
+    form.appendChild(aiWrap);
     append(form,btn('载入校园报名验收案例',()=>{
       intakeDraft=clone(intake.examples.registration);
       safeWrite(INTAKE,intakeDraft);
@@ -180,7 +276,7 @@
       });form.appendChild(box);
     });
     const buttons=E('div','studio-tools');buttons.style.marginTop='16px';
-    append(buttons,btn('生成需求与规划草案',()=>{try{const brief=intake.buildBrief(intakeDraft),plan=intake.buildPlan(brief);intakePreview={brief,plan};activeReviewBrief=brief;notice='已生成规划草案（规则模板，未调用 AI）';renderSummary();}catch(e){notice=e.message;renderSummary();}},'st-primary'),btn('载入即时通讯案例',()=>{intakeDraft=clone(intake.examples.chat);safeWrite(INTAKE,intakeDraft);intakePreview=null;activeReviewBrief=null;renderBody();}),btn('载入内容社区案例',()=>{intakeDraft=clone(intake.examples.community);safeWrite(INTAKE,intakeDraft);intakePreview=null;activeReviewBrief=null;renderBody();}));
+    append(buttons,btn('生成需求与规划草案',()=>{try{const brief=intake.buildBrief(intakeDraft),plan=intake.buildPlan(brief);intakePreview={brief,plan};activeReviewBrief=brief;notice='已生成规划草案（规则模板，未调用 AI）';renderSummary();}catch(e){notice=e.message;renderSummary();}},'st-primary'),btn('载入即时通讯案例',()=>{intakeDraft=clone(intake.examples.chat);safeWrite(INTAKE,intakeDraft);intakePreview=null;activeReviewBrief=null;renderBody();}),btn('载入内容社区案例',()=>{intakeDraft=clone(intake.examples.community);safeWrite(INTAKE,intakeDraft);intakePreview=null;activeReviewBrief=null;renderBody();}),btn('载入实验室预约案例',()=>{intakeDraft=clone(intake.examples.labBooking);safeWrite(INTAKE,intakeDraft);intakePreview=null;activeReviewBrief=null;renderBody();}),btn('下载该案例 JSON',()=>download('lab-equipment-booking.json',JSON.stringify(intake.examples.labBooking,null,2))));
     form.appendChild(buttons);
     function renderSummary(){
       clear(summary);append(summary,E('div','studio-eyebrow','02 / ACCEPTANCE & TRACEABILITY'),E('h3','','项目准备情况'));
@@ -196,9 +292,9 @@
         append(summary,E('div','studio-eyebrow','DRAFT / NOT EXECUTED'),E('h3','',brief.project_name),E('p','',brief.brief_id+' · '+brief.requirements.length+' 条需求 · '+plan.tasks.length+' 个规划节点 · '+check.waves.length+' 个执行波次'));
         const trace=E('div','st-intake-trace');brief.requirements.forEach((r,i)=>append(trace,append(E('div','st-intake-trace-row'),E('b','',r.requirement_id+'  '+r.title),E('small','',r.acceptance_id+'  '+r.acceptance_criteria),E('small','','DEV-'+String(i+1).padStart(3,'0')+' → TEST-'+String(i+1).padStart(3,'0')))));summary.appendChild(trace);
         const actions=E('div','studio-tools st-intake-submit');
-        append(actions,btn('真实模型分析与评审',()=>{setTab('live');refreshLive();},'st-primary'),btn('预览可编辑流程图',()=>{graph=normalize(plan,plan.source);selected=graph.tasks[0]?.task_id;records=[];mark('已载入项目规划草案，可自定义节点 / 依赖');setTab('canvas');}),btn('导出需求与规划 JSON',()=>download(brief.brief_id+'.json',JSON.stringify({brief,plan},null,2))),btn('创建任务并进入规格确认',()=>{
+        append(actions,btn('生成规格并确认',()=>{activeReviewBrief=brief;specDraft=null;specDiscuss=null;specMessage='已载入需求，点击「发起五角色讨论」开始。';setTab('spec');},'st-primary'),btn('预览可编辑流程图',()=>{graph=normalize(plan,plan.source);selected=graph.tasks[0]?.task_id;records=[];mark('已载入项目规划草案，可自定义节点 / 依赖');setTab('canvas');}),btn('导出需求与规划 JSON',()=>download(brief.brief_id+'.json',JSON.stringify({brief,plan},null,2))),btn('创建任务并冻结规格',()=>{
           if(!global.P5Flow){notice='现有任务流程尚未加载';renderSummary();return;}
-          try{const chosen=graph.brief_id===brief.brief_id?graph:plan;const structure=validate(chosen),trace=intake.validateTrace(brief,chosen);if(!structure.valid||!trace.valid)throw Error(structure.issues.concat(trace.issues).join('；'));const task=global.P5Flow.createTask(brief.project_name,brief.template_id);const spec=intake.structuredSpec(brief,chosen);global.P5Flow.submitIdea(intake.asText(brief),spec);graph=normalize(chosen,chosen.source);selected=graph.tasks[0]?.task_id;records=[];save();notice='已创建本地项目 '+task.taskId+'，等待人工冻结规格';setTab('canvas');global.P5ActivatePage('spec');}
+          try{const chosen=graph.brief_id===brief.brief_id?graph:plan;const structure=validate(chosen),trace=intake.validateTrace(brief,chosen);if(!structure.valid||!trace.valid)throw Error(structure.issues.concat(trace.issues).join('；'));const task=global.P5Flow.createTask(brief.project_name,brief.template_id);const spec=intake.structuredSpec(brief,chosen);global.P5Flow.submitIdea(intake.asText(brief),spec);graph=normalize(chosen,chosen.source);selected=graph.tasks[0]?.task_id;records=[];save();activeReviewBrief=brief;specDraft=null;specDiscuss=null;specMessage='已创建本地项目 '+task.taskId+'，请先在规格确认页发起讨论并冻结规格。';setTab('spec');}
           catch(e){notice='创建任务失败：'+e.message;renderSummary();}
         },'st-primary'));summary.appendChild(actions);
       }else{
@@ -207,6 +303,91 @@
       append(summary,E('p','',notice||''),E('p','','当前为本地规划功能。未接入真实模型的环节会明确显示为草案或模拟。模型的正式执行仍需后端主链路联调。'));
     }
     append(view,form,summary);body.appendChild(view);renderSummary();
+  }
+
+  const histCollapsed={value:true}, histShowArchived={value:false};
+  const HIST_META_KEY='taskflow-delivery-meta-v1';
+  function loadHistMeta(){try{const v=JSON.parse(localStorage.getItem(HIST_META_KEY)||'{}');return v&&typeof v==='object'&&!Array.isArray(v)?v:{};}catch(_){return{};}}
+  function saveHistMeta(meta){try{localStorage.setItem(HIST_META_KEY,JSON.stringify(meta));}catch(_){}}
+  function deliveryMeta(trialId){const m=loadHistMeta();return m[trialId]||{pinned:false,name:'',archived:false};}
+  function patchDeliveryMeta(trialId,patch){const m=loadHistMeta();m[trialId]={...deliveryMeta(trialId),...patch};saveHistMeta(m);}
+  function deliveryName(d){return deliveryMeta(d.trial_id).name||d.project||d.trial_id;}
+  function closeHistMenu(){const el=doc.getElementById('hist-context-menu');if(el)el.remove();}
+  function showHistMenu(event,d){
+    event.preventDefault();event.stopPropagation();closeHistMenu();
+    const menu=E('div','hist-menu');menu.id='hist-context-menu';
+    const meta=deliveryMeta(d.trial_id);
+    const items=[
+      [meta.pinned?'取消置顶':'置顶',()=>{patchDeliveryMeta(d.trial_id,{pinned:!meta.pinned});renderHistoryPanel();}],
+      ['重命名',()=>{const name=global.prompt('输入新的任务名称：',deliveryName(d));if(name&&name.trim()){patchDeliveryMeta(d.trial_id,{name:name.trim()});renderHistoryPanel();if(selectedDelivery?.trial_id===d.trial_id){const l=doc.getElementById('history-task-label');if(l)l.textContent=name.trim()+' · '+(d.port?'端口 '+d.port:'');}}}],
+      ['复制访问地址',async()=>{const url=d.url||'';try{await navigator.clipboard.writeText(url);}catch(_){const t=E('textarea');t.value=url;doc.body.appendChild(t);t.select();try{doc.execCommand('copy');}catch(_){}t.remove();}notice='已复制访问地址：'+url;renderStatus();}],
+      ['打开文件夹',async()=>{try{const r=await fetch('/api/deliveries/'+encodeURIComponent(d.trial_id)+'/open-folder');if(!r.ok)throw Error('HTTP '+r.status);notice='已打开文件夹：'+(await r.json()).path;}catch(e){notice='打开文件夹失败：'+e.message;}renderStatus();}],
+      [meta.archived?'取消归档':'归档',()=>{patchDeliveryMeta(d.trial_id,{archived:!meta.archived});renderHistoryPanel();notice=(meta.archived?'已取消归档':'已归档')+'：'+deliveryName(d);renderStatus();}]
+    ];
+    items.forEach(([label,fn])=>{const b=btn(label,e=>{e.stopPropagation();closeHistMenu();fn();});menu.appendChild(b);});
+    doc.body.appendChild(menu);
+    const x=Math.min(event.clientX,global.innerWidth-185),y=Math.min(event.clientY,global.innerHeight-190);
+    menu.style.left=Math.max(4,x)+'px';menu.style.top=Math.max(4,y)+'px';
+  }
+  function historyDate(iso){
+    if(!iso)return'';
+    const d=new Date(iso);if(Number.isNaN(d.getTime()))return'';
+    const now=new Date(),diff=Math.floor((now-d)/86400000);
+    if(diff===0)return'今天';if(diff===1)return'昨天';
+    if(diff>1&&diff<7)return diff+' 天前';
+    return String(d.getMonth()+1)+'/'+String(d.getDate()).padStart(2,'0');
+  }
+  function renderHistoryPanel(){
+    const list=doc.getElementById('history-task-list');if(!list)return;
+    const sorted=[...deliveries].sort((a,b)=>{
+      const pa=deliveryMeta(a.trial_id).pinned?1:0,pb=deliveryMeta(b.trial_id).pinned?1:0;
+      if(pa!==pb)return pb-pa;
+      return 0;
+    });
+    const visible=sorted.filter(d=>histShowArchived.value||!deliveryMeta(d.trial_id).archived);
+    const shown=histCollapsed.value?visible.slice(0,5):visible;
+    list.replaceChildren();
+    if(!shown.length){list.appendChild(E('div','hist-row','暂无历史任务'));return;}
+    shown.forEach((d)=>{
+      const meta=deliveryMeta(d.trial_id);
+      const row=E('div','hist-row'+(selectedDelivery===d?' selected':''));
+      const open=btn('',()=>showDelivery(sorted.indexOf(d)),'hist-open');
+      if(meta.pinned)open.appendChild(E('span','hist-pin','★'));
+      open.appendChild(E('span','hist-name',meta.name||d.project||d.trial_id));
+      open.appendChild(E('span','hist-date',historyDate(d.updated_at)));
+      open.title=(meta.name||d.project||'')+' · '+d.trial_id+' · 端口 '+(d.port||'—');
+      const dots=btn('⋯',e=>showHistMenu(e,d),'hist-more-btn');
+      dots.title='更多操作';
+      append(row,open,dots);list.appendChild(row);
+    });
+    const more=doc.getElementById('history-task-more');
+    if(more){more.hidden=visible.length<=5;more.textContent=histCollapsed.value?('查看更多 ('+(visible.length-5)+')'):'收起';}
+    const arch=doc.getElementById('history-task-archived-toggle');
+    if(arch){arch.classList.toggle('on',histShowArchived.value);arch.textContent=histShowArchived.value?'隐藏归档':'显示归档';}
+  }
+  async function loadDeliveries(){
+    try{
+      const resp=await fetch('/api/deliveries',{cache:'no-store'});
+      if(!resp.ok)throw Error('HTTP '+resp.status);
+      const data=await resp.json();deliveries=Array.isArray(data.deliveries)?data.deliveries:[];
+      renderHistoryPanel();
+    }catch(e){
+      const list=doc.getElementById('history-task-list');
+      if(list){list.replaceChildren();list.appendChild(E('div','hist-row','加载失败：'+e.message));}
+    }
+  }
+  function toggleHistoryPanel(force){
+    const panel=doc.getElementById('history-task-panel'),trigger=doc.getElementById('history-task-trigger');
+    if(!panel||!trigger)return;
+    const open=typeof force==='boolean'?force:panel.hidden;
+    panel.hidden=!open;trigger.setAttribute('aria-expanded',String(open));
+  }
+  function showDelivery(index){
+    selectedDelivery=deliveries[Number(index)]||null;
+    const label=doc.getElementById('history-task-label');
+    if(label)label.textContent=selectedDelivery?((deliveryName(selectedDelivery))+' · '+(selectedDelivery.port?'端口 '+selectedDelivery.port:'')):'选择已产出代码的任务…';
+    renderHistoryPanel();toggleHistoryPanel(false);
+    if(tab==='deliveries')renderBody();else setTab('deliveries');
   }
 
   async function loadAdapterGraph(){
@@ -221,7 +402,7 @@
   function bounds(){return {w:Math.max(710,...graph.tasks.map(t=>t.x+205)),h:Math.max(550,...graph.tasks.map(t=>t.y+130))};}
   function drawEdges(){
     if(!edges)return;edges.replaceChildren();
-    const defs=svg('defs'),marker=svg('marker',{id:'studio-arrow',viewBox:'0 0 10 10',refX:8,refY:5,markerWidth:6,markerHeight:6,orient:'auto-start-reverse'});marker.appendChild(svg('path',{d:'M 0 0 L 10 5 L 0 10 z',fill:'#72949e'}));defs.appendChild(marker);edges.appendChild(defs);
+    const defs=svg('defs'),marker=svg('marker',{id:'studio-arrow',viewBox:'0 0 10 10',refX:8,refY:5,markerWidth:6,markerHeight:6,orient:'auto-start-reverse'});marker.appendChild(svg('path',{d:'M 0 0 L 10 5 L 0 10 z',fill:'#5c7f9f'}));defs.appendChild(marker);edges.appendChild(defs);
     graph.tasks.forEach(t=>t.dependencies.forEach(d=>{
       const source=graph.tasks.find(s=>s.task_id===d);if(!source)return;
       const sx=source.x+172, sy=source.y+46,tx=t.x,ty=t.y+46;
@@ -229,7 +410,7 @@
       if(tx>=sx+15){const m=(sx+tx)/2;path='M '+sx+' '+sy+' C '+m+' '+sy+' '+m+' '+ty+' '+tx+' '+ty;}
       else if(t.x+172<=source.x-15){const a=source.x,b=t.x+172,m=(a+b)/2;path='M '+a+' '+sy+' C '+m+' '+sy+' '+m+' '+ty+' '+b+' '+ty;}
       else {const a=source.x+86,b=t.x+86,ys=source.y+94,yt=t.y;const m=(ys+yt)/2;path='M '+a+' '+ys+' C '+a+' '+m+' '+b+' '+m+' '+b+' '+yt;}
-      edges.appendChild(svg('path',{d:path,fill:'none',stroke:'#72949e','stroke-width':1.5,'marker-end':'url(#studio-arrow)'}));
+      edges.appendChild(svg('path',{d:path,fill:'none',stroke:'#5c7f9f','stroke-width':1.5,'marker-end':'url(#studio-arrow)'}));
     }));
   }
   function renderCanvas(){
@@ -253,6 +434,107 @@
       cards.set(t.task_id,card);stage.appendChild(card);
     });
     drawEdges();canvas.appendChild(stage);canvas.scrollLeft=scroll[0];canvas.scrollTop=scroll[1];
+  }
+  function runtimeState(nodeId){return runtimeView&&runtimeView.steps[runtimeView.index]?.states[nodeId]||null;}
+  function runtimeSteps(trial){
+    const states={};Object.keys(trial.nodes||{}).forEach(id=>{states[id]='PENDING';});
+    const steps=[{label:'试运行创建',event:null,states:{...states}}];
+    (trial.events||[]).forEach(ev=>{
+      const id=ev.node_id||ev.node||'';if(!id||states[id]===undefined)return;
+      const type=ev.type||ev.event||'';
+      if(type==='NODE_STARTED')states[id]='RUNNING';
+      else if(type==='HUMAN_GATE')states[id]='WAITING_HUMAN';
+      else if(type==='APPROVED')states[id]='PASSED';
+      else if(['NODE_CHECKED','TEST_PASSED'].includes(type))states[id]='PASSED';
+      else if(['DEV_FAILED','TEST_FAILED'].includes(type))states[id]='FAILED';
+      else if(['DEV_RETRY','TEST_RETRY'].includes(type))states[id]='RUNNING';
+      else return;
+      steps.push({label:eventLabels[type]||type,event:ev,states:{...states}});
+    });
+    Object.keys(states).forEach(id=>{const s=trial.nodes?.[id]?.status;if(s)states[id]=s;});
+    steps.push({label:'当前状态',event:null,states:{...states}});
+    return steps;
+  }
+  function latestTrialNode(trial){
+    const events=trial.events||[];
+    for(let i=events.length-1;i>=0;i--){const id=events[i].node_id;if(id)return id;}
+    return trial.waiting_node||trial.failed_node||(trial.version.snapshot.tasks||[])[0]?.task_id||null;
+  }
+  function setRuntimeTrial(trial,index=null,live=false){
+    stopRuntimePlay();
+    const tasks=clone(trial.version.snapshot.tasks);
+    runtimeView={trialId:trial.id,name:trial.name,tasks,steps:runtimeSteps(trial),index:0,timer:null,live};
+    runtimeView.index=typeof index==='number'?Math.max(0,Math.min(index,runtimeView.steps.length-1)):runtimeView.steps.length-1;
+    selected=tasks[0]?.task_id||null;
+    selectedTrialNode=latestTrialNode(trial);
+  }
+  function syncRuntimeTrial(trial){
+    if(!runtimeView||runtimeView.trialId!==trial.id){setRuntimeTrial(trial,null,false);return;}
+    runtimeView.steps=runtimeSteps(trial);
+    runtimeView.index=runtimeView.steps.length-1;
+    selectedTrialNode=latestTrialNode(trial);
+  }
+  function stopRuntimePlay(){if(runtimeView?.timer){clearInterval(runtimeView.timer);runtimeView.timer=null;}}
+  function stepRuntime(delta){
+    if(!runtimeView)return;stopRuntimePlay();
+    runtimeView.index=Math.max(0,Math.min(runtimeView.steps.length-1,runtimeView.index+delta));
+    renderBody();
+  }
+  function toggleRuntimePlay(){
+    if(!runtimeView)return;
+    if(runtimeView.timer){stopRuntimePlay();renderBody();return;}
+    if(runtimeView.index>=runtimeView.steps.length-1)runtimeView.index=0;
+    runtimeView.timer=global.setInterval(()=>{
+      if(!runtimeView)return;
+      if(runtimeView.index>=runtimeView.steps.length-1){stopRuntimePlay();renderBody();return;}
+      runtimeView.index+=1;renderBody();
+    },700);
+    renderBody();
+  }
+  function exitRuntime(){stopRuntimePlay();runtimeView=null;trialMessage='已退出逐步回放，显示试运行当前状态。';renderBody();}
+  function workbenchFlow(trial,states){
+    const wrap=E('div','st-run-flow'),tasks=trial.version.snapshot.tasks||[];
+    const NODE_W=132,NODE_H=58,GAP_X=16,GAP_Y=26,COLS=4,PAD=12;
+    const waves=(validate(trial.version.snapshot).waves||[]).map(w=>w.filter(id=>tasks.some(t=>t.task_id===id)));
+    const pos={};let row=0;
+    waves.forEach(wave=>{
+      wave.forEach((id,i)=>{
+        const col=i%COLS;if(i>0&&col===0)row+=1;
+        pos[id]={x:PAD+col*(NODE_W+GAP_X),y:PAD+row*(NODE_H+GAP_Y)};
+      });
+      row+=1;
+    });
+    tasks.forEach((t,i)=>{if(!pos[t.task_id]){pos[t.task_id]={x:PAD+(i%COLS)*(NODE_W+GAP_X),y:PAD+row*(NODE_H+GAP_Y)+(Math.floor(i/COLS))*(NODE_H+GAP_Y)};}});
+    const rows=row+Math.max(1,Math.ceil((tasks.length-waves.reduce((n,w)=>n+w.length,0))/COLS));
+    const w=PAD*2+COLS*NODE_W+(COLS-1)*GAP_X,h=PAD*2+rows*(NODE_H+GAP_Y)-GAP_Y;
+    wrap.style.width=w+'px';wrap.style.height=h+'px';
+    const edgesEl=svg('svg',{class:'st-run-flow-edges',width:w,height:h,'aria-hidden':'true'});
+    const defs=svg('defs'),marker=svg('marker',{id:'st-run-flow-arrow',viewBox:'0 0 10 10',refX:8,refY:5,markerWidth:5,markerHeight:5,orient:'auto-start-reverse'});
+    marker.appendChild(svg('path',{d:'M 0 0 L 10 5 L 0 10 z',fill:'#7d9bb9'}));defs.appendChild(marker);edgesEl.appendChild(defs);
+    tasks.forEach(t=>(t.dependencies||[]).forEach(d=>{
+      const a=pos[d],b=pos[t.task_id];if(!a||!b)return;
+      const sx=a.x+NODE_W/2,sy=a.y+NODE_H,tx=b.x+NODE_W/2,ty=b.y;
+      edgesEl.appendChild(svg('path',{d:'M '+sx+' '+sy+' C '+sx+' '+(sy+14)+' '+tx+' '+(ty-14)+' '+tx+' '+ty,fill:'none',stroke:'#7d9bb9','stroke-width':1.3,'marker-end':'url(#st-run-flow-arrow)'}));
+    }));
+    wrap.appendChild(edgesEl);
+    tasks.forEach(t=>{
+      const p=pos[t.task_id],state=states[t.task_id]||trial.nodes[t.task_id]?.status||'PENDING';
+      const card=btn('',()=>{selectedTrialNode=t.task_id;renderBody();},'st-run-flow-node rt-'+state+(selectedTrialNode===t.task_id?' active':''));
+      card.style.left=p.x+'px';card.style.top=p.y+'px';card.title=t.title+' · '+(RT_LABELS[state]||state);
+      append(card,E('strong','',t.title),E('small','',t.task_id+' · '+(RT_LABELS[state]||state)));
+      wrap.appendChild(card);
+    });
+    return wrap;
+  }
+  function workbenchRuntimeBar(trial){
+    const rv=E('div','st-runtime-bar'),step=runtimeView.steps[runtimeView.index],total=runtimeView.steps.length;
+    const progress=E('div','st-runtime-progress'),fill=E('i');fill.style.width=Math.round((runtimeView.index+1)/total*100)+'%';progress.appendChild(fill);
+    append(rv,E('strong','','逐步回放 · '+(runtimeView.name||trial.id)),E('span','','第 '+(runtimeView.index+1)+' / '+total+' 步'),progress,
+      btn('上一步',()=>stepRuntime(-1)),btn(runtimeView.timer?'暂停播放':'自动播放',()=>toggleRuntimePlay(),'st-primary'),
+      btn('下一步',()=>stepRuntime(1)),btn('退出回放',()=>exitRuntime()));
+    const ev=step.event;
+    append(rv,E('div','st-runtime-event','当前事件：'+step.label+(ev?.node_id?' · 节点 '+ev.node_id:'')+(runtimeView.live?' · 跟随后端实时进度':'')));
+    return rv;
   }
   function select(id){selected=id;if(cards)cards.forEach((c,k)=>c.classList.toggle('selected',k===id));renderInspector();}
   function field(host,label,value,change,kind='text'){
@@ -295,29 +577,169 @@
   }
   const LIVE_ROLES=[['product','产品需求分析'],['architect','架构设计建议'],['pm','WBS / DAG 规划评审'],['quality','验收标准评审']];
   let activeReviewBrief=null;
-  let liveConfig=null, liveRecords=[], liveSelected=null, liveBusy=false,liveMessage='点击检测后端配置，并选择当前项目的评审角色。';
+  let liveConfig=null, liveRecords=[], liveSelected=null, liveBusy=false,liveMessage='点击检测后端配置，然后发起评审。';
+  let reviewApplyOpen=false, reviewApplyPicked={}, reviewApplyUndo=null, liveConv=null;
   async function liveRequest(path,options={}){
     const token=new URLSearchParams(global.location.search).get('token');
     const headers={'Accept':'application/json',...(options.headers||{})};
     if(token)headers.Authorization='Bearer '+token;
-    const response=await fetch(path,{cache:'no-store',...options,headers});
-    const data=await response.json();
-    if(!response.ok||!data.ok)throw Error(data.error||('HTTP '+response.status));
-    return data;
+    const timeoutMs=options.timeoutMs||120000;
+    const controller=(global.AbortController)?new AbortController():null;
+    const timer=controller?setTimeout(()=>controller.abort(),timeoutMs):null;
+    const fetchOpts={cache:'no-store',...options,headers};
+    if(controller)fetchOpts.signal=controller.signal;
+    try{
+      const response=await fetch(path,fetchOpts);
+      const data=await response.json();
+      if(!response.ok||!data.ok)throw Error(data.error||('HTTP '+response.status));
+      return data;
+    }catch(e){
+      if(e&&e.name==='AbortError')throw Error('请求超时（已等待 '+Math.round(timeoutMs/1000)+' 秒），服务端可能仍在处理，请稍后刷新记录查看结果');
+      throw e;
+    }finally{if(timer)clearTimeout(timer);}
   }
   async function refreshLive(){
     try{liveConfig=await liveRequest('/api/studio/model');const data=await liveRequest('/api/studio/reviews');liveRecords=data.reviews||[];liveMessage=liveConfig.configured?'后端配置已读取（实际连通性以成功调用为准）':'尚未配置 LLM_API_KEY，请检查项目根目录 .env';}catch(e){liveMessage='无法读取后端：'+e.message;}
+    liveConv=null;
+    const project=briefForSpec()?.project_name||liveRecords[0]?.project_name;
+    if(project){try{const c=await liveRequest('/api/studio/reviews/convergence?project_name='+encodeURIComponent(project));liveConv=c;}catch(_){}}
     if(tab==='live')renderBody();
   }
-  async function runLive(role,brief){
+  async function runLive(role,brief,opts){
+    const quiet=opts&&opts.quiet;
+    if(liveBusy&&!quiet)return;
+    liveBusy=true;
+    if(!quiet){liveMessage='正在真实调用 '+(LIVE_ROLES.find(r=>r[0]===role)?.[1]||role)+'，请稍候…';liveSelected=null;renderBody();}
+    const spec_id=specConfirmed&&specConfirmed.spec_id;
+    try{
+      const data=await liveRequest('/api/studio/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({role,brief,spec_id}),timeoutMs:300000});
+      if(!quiet)liveSelected=data.review;
+      const h=await liveRequest('/api/studio/reviews');liveRecords=h.reviews||[];
+      if(!quiet)liveMessage=data.review.status==='SUCCEEDED'?'真实模型调用已完成，等待人工评审':'真实模型调用失败，已记录失败原因';
+      return data.review;
+    }catch(e){if(!quiet)liveMessage='调用失败：'+e.message;return null;}
+    finally{liveBusy=false;if(!quiet&&tab==='live')renderBody();}
+  }
+  async function runAllLive(brief){
     if(liveBusy)return;
-    liveBusy=true;liveMessage='正在真实调用 '+(LIVE_ROLES.find(r=>r[0]===role)?.[1]||role)+'，请稍候…';liveSelected=null;renderBody();
-    try{const data=await liveRequest('/api/studio/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({role,brief})});liveSelected=data.review;liveMessage=liveSelected.status==='SUCCEEDED'?'真实模型调用已完成，等待人工评审':'真实模型调用失败，已记录失败原因';const h=await liveRequest('/api/studio/reviews');liveRecords=h.reviews||[];}catch(e){liveMessage='调用失败：'+e.message;}finally{liveBusy=false;if(tab==='live')renderBody();}
+    liveBusy=true;liveSelected=null;liveMessage='';renderBody();
+    const done=[],failed=[];
+    try{
+      for(let i=0;i<LIVE_ROLES.length;i++){
+        const [id,label]=LIVE_ROLES[i];
+        liveMessage='正在发起第 '+(i+1)+'/'+LIVE_ROLES.length+' 个角色评审：'+label+'…';if(tab==='live')renderBody();
+        const review=await runLive(id,brief,{quiet:true});
+        if(review&&review.status==='SUCCEEDED')done.push(label);else failed.push(label);
+        liveMessage=done.length?'已完成：'+done.join('、'):'';
+        if(failed.length)liveMessage+=(liveMessage?'；':'')+'失败：'+failed.join('、');
+        if(tab==='live')renderBody();
+      }
+      liveMessage+=(liveMessage?'；':'')+'全部 '+LIVE_ROLES.length+' 个角色已处理，共 '+done.length+' 条独立评审记录可逐条评审。';
+    }finally{liveBusy=false;if(tab==='live')renderBody();}
   }
   async function decideLive(decision){
     if(!liveSelected||liveBusy)return;
     liveBusy=true;renderBody();
     try{const record=await liveRequest('/api/studio/reviews/'+encodeURIComponent(liveSelected.review_id)+'/decision',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decision})});liveSelected=record.review;liveMessage='已留存人工决定：'+decision+'。建议需人工转录至需求或规划草案。';const h=await liveRequest('/api/studio/reviews');liveRecords=h.reviews||[];}catch(e){liveMessage=e.message;}finally{liveBusy=false;if(tab==='live')renderBody();}
+  }
+  async function retryLiveReview(review){
+    if(liveBusy||!review)return;
+    const brief=review.input&&review.input.brief_id?review.input:null;
+    if(!brief){liveMessage='该评审缺少可重试的需求快照，请从项目输入重新发起。';renderBody();return;}
+    await runLive(review.role,brief);
+  }
+  function applyKey(review,idx){return review.review_id+'#'+idx;}
+  function currentIntakeBriefId(){try{return intake.buildBrief(intakeDraft).brief_id;}catch(_){return null;}}
+  function reviewMatchesCurrent(review){
+    const rb=review&&review.input&&review.input.brief_id;
+    const cb=currentIntakeBriefId();
+    return Boolean(cb&&rb&&rb===cb);
+  }
+  function findingTarget(review,finding){
+    const reqId=String(finding.requirement_id||'').trim();
+    const m=/REQ-?0*(\d+)/i.exec(reqId);
+    const idx=m?parseInt(m[1],10)-1:-1;
+    const draftReqs=(intakeDraft&&intakeDraft.features)||[];
+    const reviewReqs=(review.input&&review.input.requirements)||[];
+    const inReview=reviewReqs.find(r=>r.requirement_id===reqId);
+    const feature=idx>=0?draftReqs[idx]:null;
+    const title=inReview&&inReview.title?inReview.title:(feature&&feature.name)||reqId;
+    const sameBrief=reviewMatchesCurrent(review);
+    const titleOk=!inReview||!inReview.title||!feature||String(feature.name||'').trim()===String(inReview.title||'').trim();
+    const matched=Boolean(sameBrief&&titleOk&&feature&&idx>=0&&idx<draftReqs.length);
+    return {reqId,idx,title,feature,matched,sameBrief,titleOk,
+      original:feature?String(feature.acceptance||''):'',
+      suggestion:String(finding.suggestion||'').trim()};
+  }
+  function applyPicks(review){
+    const findings=(review.result&&review.result.findings)||[];
+    return findings.map((f,idx)=>({idx,finding:f,key:applyKey(review,idx),target:findingTarget(review,f)}))
+      .filter(x=>x.target.matched&&x.target.suggestion&&reviewApplyPicked[x.key]!==false);
+  }
+  const SUPPLEMENT_TAG='【评审补充】';
+  function normSuggestion(s){return String(s||'').replace(/[\s，,。；;：:、.!！?？"'“”‘’（）()\[\]【】]+/g,'').toLowerCase();}
+  function mergeSuggestions(list){
+    const out=[];
+    list.forEach(raw=>{
+      const s=String(raw||'').trim().replace(/[。；;\s]+$/,'');
+      if(!s)return;
+      const n=normSuggestion(s);
+      if(out.some(o=>{const m=normSuggestion(o);return m===n||m.includes(n)||n.includes(m);}))return;
+      out.push(s);
+    });
+    return out;
+  }
+  function supplementBlock(suggestions){
+    const marks=['①','②','③','④','⑤','⑥','⑦','⑧','⑨','⑩'];
+    return SUPPLEMENT_TAG+'\n'+suggestions.map((s,i)=>(marks[i]||('('+(i+1)+')'))+' '+s).join('\n');
+  }
+  function stripOldSupplement(text){const t=String(text||'');const i=t.indexOf(SUPPLEMENT_TAG);return i>=0?t.slice(0,i).trim():t.trim();}
+  function groupedApplies(review){
+    const map=new Map();
+    applyPicks(review).forEach(({target,key})=>{
+      if(!map.has(target.idx))map.set(target.idx,{idx:target.idx,title:target.title,feature:target.feature,original:target.original,items:[]});
+      map.get(target.idx).items.push({key,suggestion:target.suggestion});
+    });
+    return [...map.values()].map(g=>({...g,clean:mergeSuggestions(g.items.map(i=>i.suggestion)),keys:g.items.map(i=>i.key)}));
+  }
+  function applyReviewToIntake(review){
+    if(liveBusy||!review)return;
+    const groups=groupedApplies(review).filter(g=>g.clean.length);
+    if(!groups.length){liveMessage='没有选中可写入的建议（需能对应到当前项目需求且建议非空）。';if(tab==='live')renderBody();return;}
+    reviewApplyUndo={intakeDraft:clone(intakeDraft),specConfirmed:clone(specConfirmed),activeReviewBrief:clone(activeReviewBrief),
+      intakePreview:clone(intakePreview),specDraft:clone(specDraft),specMessage:specMessage};
+    groups.forEach(g=>{
+      const base=stripOldSupplement(g.original);
+      g.feature.acceptance=base?(base+'\n'+supplementBlock(g.clean)):supplementBlock(g.clean);
+    });
+    safeWrite(INTAKE,intakeDraft);
+    specConfirmed=null;safeWrite(SPEC,null);
+    activeReviewBrief=null;intakePreview=null;specDraft=null;specDiscuss=null;specRounds=[];specFeedback='';specAutoGenerate=false;
+    specBusy=false;
+    stopSpecDiscussWatch();
+    reviewApplyOpen=false;reviewApplyPicked={};
+    const total=groups.reduce((n,g)=>n+g.clean.length,0);
+    specMessage='已将 '+total+' 条建议按 '+groups.length+' 条需求整理写入「项目输入」的验收条件（已去重编号）。原规格已失效，请重新发起讨论并冻结。';
+    setTab('spec');
+  }
+  function applyReviewDiff(review){
+    if(!review||!review.result)return;
+    reviewApplyOpen=!reviewApplyOpen;
+    if(reviewApplyOpen){
+      const findings=review.result.findings||[];
+      findings.forEach((f,idx)=>{const t=findingTarget(review,f);const k=applyKey(review,idx);if(reviewApplyPicked[k]===undefined)reviewApplyPicked[k]=Boolean(t.matched&&t.suggestion);});
+    }
+    if(tab==='live')renderBody();
+  }
+  function undoReviewApply(){
+    if(!reviewApplyUndo)return;
+    const u=reviewApplyUndo;
+    intakeDraft=u.intakeDraft;specConfirmed=u.specConfirmed;activeReviewBrief=u.activeReviewBrief;
+    intakePreview=u.intakePreview;specDraft=u.specDraft;specMessage=u.specMessage;
+    safeWrite(INTAKE,intakeDraft);safeWrite(SPEC,specConfirmed);
+    reviewApplyUndo=null;reviewApplyOpen=false;reviewApplyPicked={};
+    specMessage='已撤销上次建议写入，恢复原需求与规格。';
+    renderBody();
   }
   function openProjectReview(task){
     if(!task||!task.spec||!task.specConfirmed)throw Error('请先人工确认规格');
@@ -340,29 +762,232 @@
     intakePreview=null;activeReviewBrief=null;notice='已保留旧任务文本。请补齐每项功能及验收条件，再生成草案并进入真实模型评审。';
     safeWrite(INTAKE,intakeDraft);global.P5ActivatePage('studio');setTab('intake');
   }
+  function briefForSpec(){
+    if(activeReviewBrief&&Array.isArray(activeReviewBrief.requirements))return activeReviewBrief;
+    if(intakePreview&&intakePreview.brief)return intakePreview.brief;
+    try{return intake.buildBrief(intakeDraft);}catch(_){return null;}
+  }
+  function renderSpecConfirm(){
+    const p=E('div','studio-view');
+    append(p,E('div','studio-eyebrow','02 / SPEC CONFIRMATION'),E('h3','','规格确认'),
+      E('p','','先由五个角色（产品 / 架构 / 开发 / 测试 / 体验）围绕上一步的需求提案、交叉质疑并形成共识，再由 AI 依据共识生成 Design Spec 草案与需求汇总。你核对并冻结后，才可进入「真实模型评审」。未配置密钥时由本地规则演示，流程一致。'));
+    p.appendChild(badge('规格确认 · 人工门禁','warning'));
+    const brief=briefForSpec();
+    if(!brief){append(p,E('p','st-intake-problem',specMessage),btn('返回项目输入',()=>setTab('intake'),'st-primary'));body.replaceChildren(p);return;}
+    append(p,E('h3','','待确认需求 · '+brief.project_name),E('p','',brief.brief_id+' · '+(brief.requirements||[]).length+' 条需求'));
+    const src=E('div','st-intake-trace');
+    (brief.requirements||[]).forEach(r=>append(src,append(E('div','st-intake-trace-row'),E('b','',r.requirement_id+'  '+r.title),E('small','',r.acceptance_id+'  '+r.acceptance_criteria))));p.appendChild(src);
+
+    const online=E('input');online.type='checkbox';online.checked=Boolean(specDiscuss?.online);
+    const modeLabel=E('label','check');append(modeLabel,online,E('span','','使用在线模型讨论'));
+    const discussBtn=btn(specDiscuss?'重新发起五角色讨论':'发起五角色讨论',async()=>{
+      if(specBusy)return;specBusy=true;specMessage='';renderBody();
+      try{
+        const r=await discussApi('/api/final/discussions',{idea:brief.project_name+'：'+(brief.goal||''),brief,mode:online.checked?'model':'local'});
+        specDiscuss=r;specDiscuss.online=online.checked;specDraft=null;specRounds=[];specFeedback='';specAutoGenerate=false;
+        specMessage='讨论已发起，正在等待五个角色提案与互评…';
+      }catch(e){specMessage='发起讨论失败：'+e.message;}
+      finally{specBusy=false;renderBody();}
+    },'st-primary');discussBtn.disabled=specBusy;
+    const actions=E('div','studio-tools');append(actions,discussBtn,modeLabel,btn('返回项目输入',()=>setTab('intake')));p.appendChild(actions);
+    if(reviewApplyUndo){const u=E('div','studio-tools');append(u,btn('撤销上次评审建议写入',()=>undoReviewApply(),'st-danger'));p.appendChild(u);}
+    append(p,E('p','',specMessage||''));
+
+    if(specDiscuss){
+      const rec=specDiscuss;
+      append(p,E('h4','','① 五角色讨论 · 第 '+(rec.revision||1)+' 轮'),
+        E('div','st-run-notice',(rec.mode==='model'?'在线模型':'本地规则')+' · '+(DISCUSS_STAGES[rec.status]||rec.status)+(rec.error?' · '+rec.error:'')));
+      if(rec.proposals&&rec.proposals.length){
+        append(p,E('div','','角色独立提案：'));
+        rec.proposals.forEach(it=>p.appendChild(discussCard(DISCUSS_ROLES[it.role]||it.role,it.points)));
+      }
+      if(rec.critiques&&rec.critiques.length){
+        append(p,E('div','','交叉质疑与建议：'));
+        rec.critiques.forEach(it=>p.appendChild(discussCard((DISCUSS_ROLES[it.author]||it.author)+' → '+(DISCUSS_ROLES[it.target]||it.target),[it.concern,it.suggestion])));
+      }
+      if(rec.consensus){
+        append(p,E('h4','','② 讨论共识（需求基线）'));
+        (rec.consensus.requirements||[]).forEach(it=>p.appendChild(discussCard(it.title,[it.acceptance])));
+        if(rec.consensus.decisions&&rec.consensus.decisions.length)p.appendChild(discussCard('讨论取舍',rec.consensus.decisions));
+        if(rec.consensus.open_questions&&rec.consensus.open_questions.length)p.appendChild(discussCard('待澄清',rec.consensus.open_questions));
+      }
+    }
+
+    if(specDiscuss&&specDiscuss.consensus&&['AWAITING_APPROVAL','DESIGN_REVIEW','APPROVED'].includes(specDiscuss.status)){
+      const gen=btn(specBusy?'正在生成规格…':(specDraft?'重新生成规格草案':'③ 依据讨论生成规格'),()=>generateSpecDraft(),'st-primary');gen.disabled=specBusy;
+      const row=E('div','studio-tools');append(row,gen);p.appendChild(row);
+    }else if(!specDiscuss){
+      append(p,E('div','st-empty','先点击「发起五角色讨论」，让五个角色围绕需求提案、互评并形成共识。'));
+    }
+
+    if(specDraft&&specDraft.spec_id!==specConfirmed?.spec_id){
+      const spec=specDraft;
+      append(p,E('h4','','Design Spec 草案 · '+spec.spec_id));
+      const summaryBox=E('div','spec-summary-box');
+      append(summaryBox,E('div','spec-summary-title','需求汇总'),
+        E('p','',(spec.context?.spec_summary)||spec.description||''));
+      if(spec.context?.ai_design_summary)append(summaryBox,E('p','spec-summary-design','设计说明：'+spec.context.ai_design_summary));
+      p.appendChild(summaryBox);
+      const list=E('div','st-intake-trace');
+      (spec.requirements||[]).forEach(r=>append(list,append(E('div','st-intake-trace-row'),E('b','',r.requirement_id+'  '+r.title),E('small','',(r.description||'')+'  · '+(r.acceptance_ids||[]).join('、')))));p.appendChild(list);
+      append(p,E('div','st-intake-output','阶段：'+(spec.stages||[]).map(s=>s.name).join(' → ')));
+
+      if(specRounds.length>1||specDiscuss){
+        const hist=E('div','st-timeline');
+        specRounds.forEach((r,i)=>append(hist,append(E('div','st-timeline-row'),E('b','第 '+r.revision+' 轮'),
+          E('span','',(r.feedback?'意见：'+r.feedback:'初次讨论')+' · '+(r.spec_id||'未生成规格')))));
+        append(p,E('h4','','版本记录'),hist);
+      }
+      const fbWrap=E('div','st-intake-feature');
+      const fbLabel=E('label','','对规格提意见（可重新生成）');
+      const fbInput=E('textarea');fbInput.rows=3;fbInput.value=specFeedback;
+      fbInput.placeholder='例如：删除“按课程筛选”这条；把“站内聊天”改为“留言”；增加“订单导出”。留空则仅重新讨论。';
+      fbInput.addEventListener('input',()=>{specFeedback=fbInput.value;});
+      append(fbLabel,fbInput);fbWrap.appendChild(fbLabel);p.appendChild(fbWrap);
+      const reviseBtn=btn(specBusy?'正在重议…':'按意见重新生成',async()=>{
+        if(specBusy||!specDiscuss)return;specBusy=true;renderBody();
+        try{
+          const r=await discussApi('/api/final/discussions/'+specDiscuss.id+'/revise',
+            {feedback:specFeedback,operator:'规格评审'});
+          specDiscuss=r;specDraft=null;specFeedback='';specAutoGenerate=false;
+          if(!specRounds.some(x=>x.id===r.id))specRounds.push({id:r.id,revision:r.revision||1,feedback:r.feedback||'',consensus:r.consensus||null,spec_id:null});
+          const ready=r.consensus&&['AWAITING_APPROVAL','DESIGN_REVIEW','APPROVED'].includes(r.status);
+          if(ready){specBusy=false;await generateSpecDraft();}
+          else{specAutoGenerate=true;specMessage='已按意见发起第 '+(r.revision||1)+' 轮讨论，共识生成后将自动重新生成规格…';}
+        }catch(e){specMessage='重新生成失败：'+e.message;}
+        finally{specBusy=false;renderBody();}
+      },'st-primary');reviseBtn.disabled=specBusy;
+      p.appendChild(reviseBtn);
+
+      const confirmBtn=btn(specBusy?'正在冻结…':'确认并冻结规格',async()=>{
+        if(specBusy)return;specBusy=true;renderBody();
+        try{
+          const confirmed_at=new Date().toISOString();
+          const eff=specBriefFromConsensus(brief,specDiscuss&&specDiscuss.consensus);
+          const baseline={...eff,baseline_status:'CONFIRMED',spec_id:spec.spec_id,confirmed_at,revision:(specDiscuss?.revision||1)};
+          const rec=await liveRequest('/api/specs/confirm',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({spec_id:spec.spec_id,task_id:brief.brief_id,title:spec.title,confirmed_at,stages:spec.stages,requirement_baseline:baseline})});
+          specConfirmed=rec;safeWrite(SPEC,rec);activeReviewBrief=baseline;
+          specDraft=null;specMessage='规格 '+spec.spec_id+' 已冻结，可进入真实模型评审。';
+          notice=specMessage;setTab('live');refreshLive();
+        }catch(e){specMessage='冻结规格失败：'+e.message;renderBody();}
+        finally{specBusy=false;}
+      },'st-primary');confirmBtn.disabled=specBusy;
+      const row=E('div','studio-tools');append(row,confirmBtn,btn('下载规格草案',()=>download(spec.spec_id+'.json',JSON.stringify(spec,null,2))));p.appendChild(row);
+    }
+
+    if(specConfirmed){
+      const same=specConfirmed.requirement_baseline&&specConfirmed.requirement_baseline.brief_id===brief.brief_id;
+      if(same){
+        append(p,E('h4','','已冻结规格'),E('div','st-run-notice',specConfirmed.spec_id+' · '+specConfirmed.title+' · 冻结于 '+specConfirmed.confirmed_at));
+        const row=E('div','studio-tools');
+        append(row,btn('进入真实模型评审',()=>{setTab('live');refreshLive();},'st-primary'),
+          btn('重新讨论并生成',()=>{specConfirmed=null;safeWrite(SPEC,null);specDraft=null;specDiscuss=null;specRounds=[];specFeedback='';specAutoGenerate=false;stopSpecDiscussWatch();specMessage='已清除确认，可重新发起讨论。';renderBody();},'st-danger'));
+        p.appendChild(row);
+      }else{
+        append(p,E('p','st-intake-problem','当前需求（'+brief.brief_id+'）与已冻结规格（'+(specConfirmed.requirement_baseline?.brief_id||'—')+'）不一致，请重新生成并冻结规格。'));
+      }
+    }else if(!specDraft){
+      append(p,E('div','st-empty','尚未生成或冻结规格。先发起五角色讨论，再依据共识生成规格。'));
+    }
+    body.replaceChildren(p);
+    watchSpecDiscuss();
+  }
+  let liveBatchOpen={};
+  function groupReviewBatches(records){
+    const rows=[...(records||[])].sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));
+    const batches=[];
+    rows.forEach(r=>{
+      const brief=r.brief_id||('TIME:'+String(r.created_at||'').slice(0,13));
+      const t=Date.parse(r.created_at||'')||0;
+      const last=batches.length?batches[batches.length-1]:null;
+      if(last&&last.brief===brief&&last.newest-t<=120000){
+        last.items.push(r);last.newest=Math.min(last.newest,t);last.oldest=Math.max(last.oldest,t);
+      }else{
+        batches.push({brief,project:r.project_name,items:[r],newest:t,oldest:t});
+      }
+    });
+    return batches;
+  }
   function renderLive(){
     const p=E('div','studio-view');
-    append(p,E('div','studio-eyebrow','REAL MODEL / HUMAN REVIEW'),E('h3','','真实模型分析与评审'),E('p','','本页调用后端环境中配置的 API。每个角色由用户单独触发，只返回需求、架构或质量建议，不自动执行代码。项目输入会发送给你配置的模型服务。'));
-    const tools=E('div','studio-tools');append(tools,btn('检测后端与刷新记录',refreshLive,'st-primary'),btn('返回项目输入',()=>setTab('intake')));p.appendChild(tools);
+    append(p,E('div','studio-eyebrow','REAL MODEL / HUMAN REVIEW'),E('h3','','真实模型分析与评审'),E('p','','本页调用后端环境中配置的 API 对项目需求做一次评审，只返回改进建议，不自动执行代码。项目输入会发送给你配置的模型服务。'));
+    const tools=E('div','studio-tools');append(tools,btn('检测后端与刷新记录',refreshLive,'st-primary'),btn('返回规格确认',()=>setTab('spec')));p.appendChild(tools);
     append(p,E('p','',liveMessage));
     if(liveConfig)p.appendChild(badge(liveConfig.configured?'已配置 · '+liveConfig.model:'未配置密钥',liveConfig.configured?'':'warning'));
     let brief=null;
     try{brief=activeReviewBrief||intakePreview?.brief||intake.buildBrief(intakeDraft);}catch(_){}
+    const baseline=specConfirmed&&specConfirmed.requirement_baseline;
+    const confirmed=Boolean(baseline&&brief&&baseline.brief_id===brief.brief_id&&specConfirmed.spec_id);
     append(p,E('h3','','当前项目'));
-    if(brief){
-      append(p,E('p','',brief.project_name+' · '+brief.brief_id+' · '+brief.requirements.length+' 条需求'));
-      const roles=E('div','studio-tools');
-      LIVE_ROLES.forEach(([id,label])=>{const b=btn('调用 '+label,()=>runLive(id,brief),'st-primary');b.disabled=liveBusy||(liveConfig&&!liveConfig.configured);roles.appendChild(b);});p.appendChild(roles);
-    }else p.appendChild(E('div','st-empty','请先在项目输入页填写完整的需求与验收条件。'));
-    if(liveBusy)p.appendChild(E('p','','处理中，请勿重复触发。等待真实服务响应。'));
+    if(liveConv){
+      const convBox=E('div',liveConv.converged?'st-run-notice':'st-intake-output');
+      append(convBox,E('b','',liveConv.converged?'评审收敛提示':'评审进度'),
+        E('div','',(liveConv.message||'')+(liveConv.rounds?'（已评审 '+liveConv.rounds+' 轮，重合度 '+Math.round((liveConv.overlap||0)*100)+'%）':'')));
+      if(liveConv.converged&&(liveConv.samples||[]).length){
+        const sl=E('div','st-intake-trace');
+        liveConv.samples.forEach(s=>append(sl,append(E('div','st-intake-trace-row'),E('small','',s))));
+        convBox.appendChild(sl);
+      }
+      p.appendChild(convBox);
+    }
+    if(!confirmed){
+      append(p,E('p','st-intake-problem','规格尚未确认：进入真实模型评审前，必须先在「规格确认」页由 AI 生成规格并由你冻结。'));
+      p.appendChild(btn('前往规格确认',()=>setTab('spec'),'st-primary'));
+    }else if(brief){
+      append(p,E('p','',brief.project_name+' · '+brief.brief_id+' · '+brief.requirements.length+' 条需求 · 已冻结规格 '+specConfirmed.spec_id));
+      if(specConfirmed.title)append(p,E('div','st-intake-output','规格标题：'+specConfirmed.title));
+      const disabled=liveBusy||(liveConfig&&!liveConfig.configured);
+      const allBtn=btn(liveBusy?'评审中…':'发起评审',()=>runAllLive(baseline),'st-primary');allBtn.disabled=disabled;p.appendChild(allBtn);
+      p.appendChild(E('p','','调用模型对项目需求做一次评审，生成评审记录；可查看建议并作出人工决定。'));
+    }else p.appendChild(E('div','st-empty','请先在项目输入页填写完整的需求与验收条件并确认规格。'));
+    if(liveBusy){
+      const busy=E('div','studio-tools');
+      append(busy,E('p','',liveMessage||'处理中，请勿重复触发。等待真实服务响应。'));
+      append(busy,btn('重置评审状态',()=>{liveBusy=false;liveMessage='已重置评审状态，可重新发起；服务端可能仍在跑上一批，请稍后刷新记录核对。';renderBody();},'st-danger'));
+      p.appendChild(busy);
+    }
     if(liveSelected){
       const r=liveSelected;
-      append(p,E('h3','','评审详情'),E('p','',r.review_id+' · '+r.role+' · '+r.status+' · '+r.model+' · '+(r.duration_ms??'—')+' ms'));
-      if(r.error)p.appendChild(E('p','st-intake-problem',r.error));
+      append(p,E('h3','','评审详情'),E('p','',r.review_id+' · '+r.status+' · '+r.model+' · '+(r.duration_ms??'—')+' ms'));
+      if(r.error){
+        p.appendChild(E('p','st-intake-problem',r.error));
+        if(r.status==='FAILED'){const rb=btn('重新发起评审',()=>r.merged?runAllLive(baseline):retryLiveReview(r),'st-primary');rb.disabled=liveBusy;p.appendChild(rb);}
+      }
       if(r.result){
         append(p,E('h4','','模型摘要'),E('p','',r.result.summary));
         const list=E('div','st-intake-trace');
         (r.result.findings||[]).forEach(f=>append(list,append(E('div','st-intake-trace-row'),E('b','',f.requirement_id||'通用建议'),E('small','',f.issue),E('small','','建议：'+f.suggestion))));p.appendChild(list);
+        const findings=(r.result.findings||[]);
+        if(findings.length){
+          const groups=groupedApplies(r).filter(g=>g.clean.length);
+          p.appendChild(btn(reviewApplyOpen?'收起采纳预览':'一键采纳到需求（'+groups.length+' 条需求可写入）',()=>applyReviewDiff(r),'st-primary'));
+          p.appendChild(E('p','','按需求合并建议、自动去重并编号成「评审补充」条目；写入后当前规格会失效，需重新讨论并冻结。可撤销。'));
+          if(reviewApplyOpen){
+            const box=E('div','st-timeline');
+            groups.forEach(g=>{
+              const checked=g.keys.some(k=>reviewApplyPicked[k]!==false);
+              const cb=E('input');cb.type='checkbox';cb.checked=checked;
+              cb.addEventListener('change',()=>{g.keys.forEach(k=>{reviewApplyPicked[k]=cb.checked;});});
+              const row=append(E('div','st-timeline-row'),cb,E('div'));
+              const base=stripOldSupplement(g.original);
+              append(row.lastChild,E('b','',('REQ-'+String(g.idx+1).padStart(3,'0'))+'  '+g.title),
+                E('div','st-intake-output','原：'+(base||'（空）')),
+                E('div','st-intake-output','整理后新增：'),
+                E('pre','',supplementBlock(g.clean)));
+              box.appendChild(row);
+            });
+            findings.forEach((f,idx)=>{
+              const t=findingTarget(r,f);
+              if(t.matched&&t.suggestion)return;
+              const why=!t.sameBrief?'该评审属于其他项目/需求版本，不能写入当前项目':(!t.titleOk?'需求标题与当前项目不一致，已跳过':(!t.suggestion?'无可写入的建议':'无法对应当前项目需求'));
+              append(box,append(E('div','st-timeline-row'),E('b','',t.reqId||'通用建议'),E('span','',why+'，将跳过')));
+            });
+            p.appendChild(box);
+            if(groups.length){const applyBtn=btn('确认整理写入选中需求',()=>applyReviewToIntake(r),'st-primary');applyBtn.disabled=liveBusy;p.appendChild(applyBtn);}
+            else p.appendChild(E('div','st-empty','当前项目需求与本次评审不一致，无法自动写入。'));
+          }
+        }
         (r.result.next_steps||[]).forEach(s=>p.appendChild(E('div','st-intake-output',s)));
         append(p,E('h4','','观测数据'),E('pre','',JSON.stringify({call_id:r.result.call_id,request_ref:r.result.request_ref,response_ref:r.result.response_ref,usage:r.usage,decision:r.decision,created_at:r.created_at,decision_at:r.decision_at},null,2)));
         if(!r.decision){const d=E('div','studio-tools');const accept=btn('接受建议（人工）',()=>decideLive('ACCEPTED'),'st-primary'),reject=btn('驳回建议（人工）',()=>decideLive('REJECTED'),'st-danger');accept.disabled=reject.disabled=liveBusy;append(d,accept,reject);p.appendChild(d);}
@@ -372,13 +997,42 @@
     }
     append(p,E('h3','','真实模型调用历史'));
     if(!liveRecords.length)p.appendChild(E('div','st-empty','暂无记录，请刷新或发起真实调用。'));
-    liveRecords.forEach(r=>append(p,append(E('div','st-history-item'),append(E('div'),E('b','',r.project_name+' · '+(LIVE_ROLES.find(x=>x[0]===r.role)?.[1]||r.role)),E('small','',r.review_id+' · '+r.status+' · '+(r.duration_ms??'—')+' ms · '+(r.decision||'待决策'))),btn('详情',async()=>{try{const d=await liveRequest('/api/studio/reviews/'+encodeURIComponent(r.review_id));liveSelected=d.review;}catch(e){liveMessage=e.message;}if(tab==='live')renderBody();}))));
+    const openDetail=async(r)=>{try{const d=await liveRequest('/api/studio/reviews/'+encodeURIComponent(r.review_id));liveSelected=d.review;reviewApplyOpen=false;}catch(e){liveMessage=e.message;}if(tab==='live')renderBody();};
+    const openBatch=async(batch)=>{
+      try{
+        const details=await Promise.all(batch.items.map(r=>liveRequest('/api/studio/reviews/'+encodeURIComponent(r.review_id)).then(d=>d.review)));
+        const oks=details.filter(d=>d&&d.status==='SUCCEEDED');
+        const base=details[0]||batch.items[0];
+        const findings=oks.flatMap(d=>(d.result&&d.result.findings)||[]);
+        const steps=oks.flatMap(d=>(d.result&&d.result.next_steps)||[]);
+        const summary=oks.map(d=>(d.result&&d.result.summary)||'').filter(Boolean).join('\n');
+        const errors=details.filter(d=>d&&d.error).map(d=>d.error);
+        liveSelected={...base,review_id:'REV-'+(batch.brief)+'-'+batch.newest,
+          status:oks.length?'SUCCEEDED':'FAILED',
+          duration_ms:details.reduce((n,d)=>n+(d&&d.duration_ms||0),0),
+          result:oks.length?{summary,findings,next_steps:steps}:null,
+          error:errors.length?errors.join('；'):null,merged:true};
+        reviewApplyOpen=false;
+      }catch(e){liveMessage='读取评审结果失败：'+e.message;}
+      if(tab==='live')renderBody();
+    };
+    groupReviewBatches(liveRecords).forEach(batch=>{
+      const when=new Date(batch.newest).toLocaleString();
+      const ok=batch.items.filter(r=>r.status==='SUCCEEDED').length;
+      const label=ok===batch.items.length?'已完成':(ok?'部分完成':'失败');
+      const summary=batch.items.length===1
+        ?(batch.items[0].review_id+' · '+label+' · '+(batch.items[0].duration_ms??'—')+' ms')
+        :(when+' · '+batch.items.length+' 条评审合并 · '+label);
+      append(p,append(E('div','st-history-item'),
+        append(E('div'),E('b','',batch.project+' · 评审记录'),E('small','',summary)),
+        btn('详情',()=>batch.items.length===1?openDetail(batch.items[0]):openBatch(batch))));
+    });
     body.appendChild(p);
   }
 
-  let versions=[], trials=[], currentTrial=null, trialBusy=false, trialMessage='';
-  const trialLabels={READY:'待推进',RUNNING:'进行中',PAUSED:'暂停',WAITING_HUMAN:'待人工确认',PENDING:'待调度',PASSED:'检查通过',COMPLETED:'完成',REJECTED:'驳回',FAILED_TEST:'测试失败'};
-  const eventLabels={TRIAL_CREATED:'创建试运行',PAUSED:'暂停',RESUMED:'恢复',NODE_STARTED:'调度节点',NODE_CHECKED:'依赖检查通过',HUMAN_GATE:'等待人工确认',APPROVED:'人工通过',REJECTED:'人工驳回',TRIAL_COMPLETED:'试运行完成',TEST_PASSED:'测试通过',TEST_FAILED:'测试失败',TEST_RETRY:'重试测试'};
+  let versions=[], trials=[], currentTrial=null, trialBusy=false, trialMessage='', autoBusy=false;
+  const trialLabels={READY:'待推进',RUNNING:'进行中',PAUSED:'暂停',WAITING_HUMAN:'待人工确认',PENDING:'待调度',PASSED:'检查通过',COMPLETED:'完成',REJECTED:'驳回',FAILED:'开发失败',FAILED_TEST:'测试失败'};
+  const eventLabels={TRIAL_CREATED:'创建试运行',PAUSED:'暂停',RESUMED:'恢复',NODE_STARTED:'调度节点',NODE_CHECKED:'依赖检查通过',HUMAN_GATE:'等待人工确认',APPROVED:'人工通过',REJECTED:'人工驳回',TRIAL_COMPLETED:'试运行完成',DEV_FAILED:'开发失败',DEV_RETRY:'重试开发',TEST_PASSED:'测试通过',TEST_FAILED:'测试失败',TEST_RETRY:'重试测试'};
   const trialPath='/api/studio/workflow-trials', versionPath='/api/studio/workflow-versions';
   const trialPost=(path,data)=>liveRequest(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
   async function refreshTrials(){
@@ -412,8 +1066,73 @@
     }
     return {changed,downstream:[...affected].filter(id=>!changed.includes(id))};
   }
-  let selectedTrialNode=null, selectedAuditFilter='all';
+  let selectedTrialNode=null, selectedAuditFilter='all', currentDeliverable=null, deliveryBusy=false;
+  let deliveryVersions=[], deliveryFeedback='';
   const nodeReviewRoles={requirement:'需求评审',architect:'架构评审',decomposer:'规划评审','quality-gate':'质量评审',qa:'质量评审'};
+  async function loadDeliveryVersions(trialId){
+    try{
+      const r=await fetch(trialPath+'/'+encodeURIComponent(trialId)+'/deliverable/versions',{cache:'no-store'});
+      if(r.ok){const d=await r.json();deliveryVersions=d.versions||[];}
+      else deliveryVersions=[];
+    }catch(_){deliveryVersions=[];}
+  }
+  function deliveryPanel(delivery,onChanged){
+    const panel=E('section','st-run-panel st-run-audit');
+    const runtime=delivery.runtime||{};
+    append(panel,E('h4','','源码与可运行交付 · '+(delivery.project||delivery.trial_id)));
+    append(panel,E('p','','以下文件已落盘到后端 artifacts/deliverables/'+delivery.trial_id+'，可单独启动，不依赖工作台进程。'));
+    const meta=E('dl','st-node-meta');
+    for(const [label,value] of [['启动命令',delivery.run||'python app.py'],
+      ['访问地址',runtime.url||delivery.url||'—'],
+      ['运行状态',runtime.running?'运行中 · 端口 '+runtime.port:'未运行'],
+      ['生成模式',delivery.mode||'—'],['文件数量',(delivery.files||[]).length]]){
+      append(meta,E('dt','',label),E('dd','',String(value)));
+    }
+    panel.appendChild(meta);
+    const tools=E('div','studio-tools');
+    tools.appendChild(btn(runtime.running?'重启应用':'启动应用',()=>onChanged('run'),'st-primary'));
+    if(runtime.running){
+      tools.appendChild(btn('停止应用',()=>onChanged('stop')));
+      tools.appendChild(btn('打开应用',()=>global.open(runtime.url,'_blank')));
+    }
+    for(const name of delivery.files||[]){
+      const type=name.endsWith('.html')?'text/html':'text/plain';
+      tools.appendChild(btn('下载 '+name,()=>download(name,delivery.contents?.[name]||'',type)));
+    }
+    tools.appendChild(btn('下载交付清单',()=>download('deliverable.json',JSON.stringify(delivery,null,2))));
+    panel.appendChild(tools);
+
+    // 按意见重新生成 + 版本回退
+    const tune=E('div','st-run-evidence');
+    append(tune,E('h4','','调整产物'),E('p','','对界面不满意？写下意见（如「卡通换成小猫」「颜色再深一点」「加个统计图表」），重新生成并保留历史版本，可随时回退。'));
+    const fb=E('textarea');fb.rows=3;fb.placeholder='输入修改意见…';fb.value=deliveryFeedback;
+    const tuneBtns=E('div','studio-tools');
+    const regen=btn('按意见重新生成',()=>onChanged('regenerate',{feedback:fb.value}),'st-primary');
+    fb.addEventListener('input',()=>{deliveryFeedback=fb.value;regen.disabled=deliveryBusy||!fb.value.trim();});
+    tune.appendChild(fb);
+    regen.disabled=deliveryBusy||!fb.value.trim();
+    tuneBtns.appendChild(regen);
+    tune.appendChild(tuneBtns);
+    if(deliveryVersions.length){
+      const vl=E('div','st-intake-trace');
+      append(vl,E('b','','历史版本（可回退）'));
+      deliveryVersions.forEach(v=>{
+        const row=append(E('div','st-intake-trace-row'),E('span','',v.version+(v.feedback?' · '+v.feedback:'')+(v.files_ok?'':'（文件不全）')));
+        if(v.files_ok)append(row,btn('回退到此版',()=>onChanged('rollback',{version:v.version})));
+        vl.appendChild(row);
+      });
+      tune.appendChild(vl);
+    }
+    panel.appendChild(tune);
+
+    for(const name of delivery.files||[]){
+      const box=E('details','st-run-evidence');
+      box.open=name==='README.md';
+      append(box,E('summary','',name),E('pre','',delivery.contents?.[name]||'（内容未找到）'));
+      panel.appendChild(box);
+    }
+    return panel;
+  }
   function renderTrials(){
     const view=E('div','studio-view st-run-workbench');
     function action(label,handler,cls){
@@ -441,7 +1160,10 @@
     },'st-primary');
     append(heading,append(E('div','studio-tools'),action('刷新',async()=>{
       await refreshTrials();
-      if(currentTrial)currentTrial=(await liveRequest(trialPath+'/'+encodeURIComponent(currentTrial.id))).trial;
+      if(currentTrial){
+        currentTrial=(await liveRequest(trialPath+'/'+encodeURIComponent(currentTrial.id))).trial;
+        if(!runtimeView||runtimeView.trialId!==currentTrial.id)setRuntimeTrial(currentTrial,null,false);
+      }
     }),lock));
     append(view,heading);
     if(trialBusy||trialMessage){
@@ -450,9 +1172,11 @@
       append(view,notice);
     }
     const layout=E('div','st-run-layout'), library=E('aside','st-run-side'), main=E('section','st-run-main');
+    const sideControls=E('div','st-run-side-controls');
     append(layout,library,main);
     append(view,layout);
 
+    append(library,sideControls);
     const latest=versions.find(version=>version.graph_key===graph.graph_id);
     if(latest){
       const changed=impact(latest.snapshot,graph);
@@ -469,6 +1193,7 @@
           currentTrial=(await trialPost(trialPath,{version_id:version.id})).trial;
           selectedTrialNode=null;
           selectedAuditFilter='all';
+          setRuntimeTrial(currentTrial,null,false);
           await refreshTrials();
         }));
       if(version.snapshot.tasks.some(task=>task.test_suite==='campus-registration')){
@@ -476,6 +1201,7 @@
           currentTrial=(await trialPost(trialPath,{version_id:version.id,fixture:'capacity-defect'})).trial;
           selectedTrialNode=null;
           selectedAuditFilter='all';
+          setRuntimeTrial(currentTrial,null,false);
           await refreshTrials();
         }));
       }
@@ -488,6 +1214,7 @@
         currentTrial=(await liveRequest(trialPath+'/'+encodeURIComponent(trial.id))).trial;
         selectedTrialNode=null;
         selectedAuditFilter='all';
+        setRuntimeTrial(currentTrial,null,false);
       },'st-run-link'+(currentTrial?.id===trial.id?' active':''));
       row.title=trial.id;
       append(library,row);
@@ -499,19 +1226,105 @@
     }
 
     const trial=currentTrial, tasks=trial.version.snapshot.tasks, nodes=Object.values(trial.nodes);
-    const bar=E('div','studio-tools');
+    const bar=E('div','studio-tools st-run-actions');
+    append(sideControls,E('h4','','执行控制'));
     append(main,append(E('div','st-run-header'),append(E('div'),E('h4','',trial.name),E('p','',trial.id+' · v'+trial.revision+' · '+trial.digest.slice(0,12))),
-      badge(trialLabels[trial.status],['WAITING_HUMAN','PAUSED','REJECTED','FAILED_TEST'].includes(trial.status)?'warning':'')));
+      badge(trialLabels[trial.status],['WAITING_HUMAN','PAUSED','REJECTED','FAILED','FAILED_TEST'].includes(trial.status)?'warning':'')));
     const step=[['advance','推进就绪节点'],['pause','暂停']];
     const operations={READY:step,RUNNING:step,PAUSED:[['resume','恢复']],WAITING_HUMAN:[['approve','通过人工门禁'],['reject','驳回试运行']]};
     for(const [key,label] of operations[trial.status]||[]){
       bar.appendChild(action(label,async()=>{
         currentTrial=(await trialPost(trialPath+'/'+encodeURIComponent(trial.id)+'/action',{action:key,expected_seq:trial.events.length})).trial;
         if(currentTrial.waiting_node||currentTrial.failed_node)selectedTrialNode=currentTrial.waiting_node||currentTrial.failed_node;
+        syncRuntimeTrial(currentTrial);
         await refreshTrials();
       },key==='advance'||key==='approve'?'st-primary':undefined));
     }
+    async function autoAdvance(onUpdate){
+      let steps=0;const devRetries={};
+      while(steps<80){
+        const fresh=(await liveRequest(trialPath+'/'+encodeURIComponent(trial.id))).trial;
+        currentTrial=fresh;steps+=1;
+        if(onUpdate)onUpdate(fresh,'读取试运行状态…第 '+steps+' 步');
+        if(fresh.status==='COMPLETED')break;
+        let actionKey=null;const payload={};
+        if(fresh.status==='READY'||fresh.status==='RUNNING')actionKey='advance';
+        else if(fresh.status==='WAITING_HUMAN'){
+          selectedTrialNode=fresh.waiting_node||fresh.failed_node||selectedTrialNode;
+          trialMessage='已停在人工确认节点，请核对需求基线后通过人工门禁，再继续推进。';
+          break;
+        }
+        else if(fresh.status==='PAUSED')actionKey='resume';
+        else if(fresh.status==='FAILED_TEST'){actionKey='retry_test';payload.fixture='healthy';}
+        else if(fresh.status==='FAILED'){
+          const nodeId=fresh.failed_node||'';
+          if((devRetries[nodeId]||0)>=1)break;
+          devRetries[nodeId]=(devRetries[nodeId]||0)+1;actionKey='retry_dev';
+        }
+        else break;
+        payload.action=actionKey;payload.expected_seq=fresh.events.length;
+        currentTrial=(await trialPost(trialPath+'/'+encodeURIComponent(trial.id)+'/action',payload)).trial;
+        if(currentTrial.waiting_node||currentTrial.failed_node)selectedTrialNode=currentTrial.waiting_node||currentTrial.failed_node;
+        trialMessage='自动推进中…第 '+steps+' 步 · '+trialLabels[currentTrial.status];
+        if(onUpdate)onUpdate(currentTrial,trialMessage);
+        await new Promise(resolve=>setTimeout(resolve,200));
+      }
+      if(currentTrial.status!=='COMPLETED'){
+        trialMessage=currentTrial.status==='WAITING_HUMAN'
+          ?'已停在人工确认节点，请通过人工门禁后继续。'
+          :'自动推进停在「'+(trialLabels[currentTrial.status]||currentTrial.status)+'」，请在下方手动处理。';
+      }
+      return currentTrial;
+    }
+    async function generateDelivery(){
+      await refreshTrials();
+      trialMessage='试运行已完成，正在调用真实模型生成前后端（约 30 秒）…';
+      if(tab==='trials')renderBody();
+      const url=trialPath+'/'+encodeURIComponent(trial.id)+'/deliverable';
+      let data;
+      try{data=await liveRequest(url);}
+      catch(error){
+        if(!/尚未生成交付物/.test(error.message))throw error;
+        data=await trialPost(url,{});
+      }
+      currentDeliverable=data.deliverable;
+      await loadDeliveryVersions(trial.id);
+      const runtime=await trialPost(url+'/run',{}).catch(()=>null);
+      if(runtime)currentDeliverable.runtime=runtime;
+      trialMessage=runtime&&runtime.url
+        ?'已完成：源码已生成并自动启动，'+runtime.url
+        :'已完成：源码已生成，可在下方点「打开应用」启动。';
+    }
+    const autoButton=btn('一键跑通：推进到完成并生成源码',async()=>{
+      if(autoBusy||deliveryBusy)return;
+      autoBusy=true;trialBusy=true;trialMessage='正在自动推进试运行…';
+      setRuntimeTrial(trial,null,true);renderBody();
+      try{
+        const result=await autoAdvance((t,msg)=>{
+          syncRuntimeTrial(t);trialMessage=msg;
+          if(tab==='trials')renderBody();
+        });
+        if(result.status==='COMPLETED')await generateDelivery();
+      }catch(error){trialMessage='一键跑通失败：'+error.message;}
+      finally{
+        autoBusy=false;trialBusy=false;deliveryBusy=false;
+        if(runtimeView)runtimeView.live=false;
+        renderBody();
+      }
+    },'st-primary');
+    autoButton.disabled=autoBusy;
+    autoButton.title='自动推进试运行到完成，同时在工作台流程图中实时逐步点亮节点，随后生成源码';
+    bar.appendChild(autoButton);
 
+    if(trial.status==='FAILED'&&trial.failed_node){
+      append(bar,action('重试失败的开发节点',async()=>{
+        const nodeId=trial.failed_node;
+        currentTrial=(await trialPost(trialPath+'/'+encodeURIComponent(trial.id)+'/action',
+          {action:'retry_dev',expected_seq:trial.events.length})).trial;
+        selectedTrialNode=nodeId;
+        await refreshTrials();
+      },'st-primary'));
+    }
     if(trial.status==='FAILED_TEST'){
       const retries=[['重试当前测试数据',trial.nodes[trial.failed_node].test_attempts.at(-1).fixture],
         ['切换到修正版样例并重试','healthy']];
@@ -525,79 +1338,208 @@
         }));
       }
     }
-    append(main,append(bar,btn('导出复盘 JSON',()=>download(trial.id+'.json',JSON.stringify(trial,null,2)))));
+    if(trial.status==='COMPLETED'){
+      const deliverableButton=btn(currentDeliverable?.trial_id===trial.id?'查看源码与交付':'生成源码与交付',async()=>{
+        if(deliveryBusy)return;
+        deliveryBusy=true;
+        trialMessage='正在检查或生成完整前后端应用，请稍候…';
+        renderBody();
+        try{
+          let data;
+          const url=trialPath+'/'+encodeURIComponent(trial.id)+'/deliverable';
+          try{data=await liveRequest(url);}
+          catch(error){
+            if(!/尚未生成交付物/.test(error.message))throw error;
+            data=await trialPost(url,{});
+          }
+          currentDeliverable=data.deliverable;
+          await loadDeliveryVersions(trial.id);
+          const runtime=await trialPost(url+'/run',{}).catch(()=>null);
+          if(runtime)currentDeliverable.runtime=runtime;
+          trialMessage='源码与交付已生成，可按说明直接启动。';
+        }catch(error){trialMessage='生成交付物失败：'+error.message;}
+        finally{deliveryBusy=false;renderBody();}
+      },'st-primary');
+      deliverableButton.disabled=deliveryBusy;
+      bar.appendChild(deliverableButton);
+    }
+    bar.appendChild(btn('下载真实日志',async()=>{
+      try{
+        const data=await liveRequest(trialPath+'/'+encodeURIComponent(trial.id)+'/log');
+        download(trial.id+'.log',data.log,'text/plain');
+        trialMessage='已导出真实运行日志（来自后端事件与节点证据）';
+      }catch(error){trialMessage='导出日志失败：'+error.message;}
+      renderBody();
+    }));
+    bar.appendChild(btn('导出复盘 JSON',()=>download(trial.id+'.json',JSON.stringify(trial,null,2))));
+    append(sideControls,bar);
     const modelReviews=nodes.flatMap(node=>node.reviews||[]);
     const attempts=nodes.flatMap(node=>node.test_attempts||[]);
+    const usageEvents=trial.events.filter(e=>e.usage&&typeof e.usage==='object');
+    const tokenTotal=usageEvents.reduce((sum,e)=>{
+      const u=e.usage||{};
+      return sum+Number(u.prompt_tokens||u.input_tokens||0)+Number(u.completion_tokens||u.output_tokens||0);
+    },0);
     const kpis=E('div','st-run-metrics');
     for(const [label,value] of [['节点完成',nodes.filter(node=>node.status==='PASSED').length+' / '+nodes.length],
-      ['事件',trial.events.length],['模型评审',modelReviews.length],['测试尝试',attempts.length]]){
+      ['事件',trial.events.length],['模型评审',modelReviews.length],['测试尝试',attempts.length],
+      ['模型调用',usageEvents.length+' 次 / '+tokenTotal+' tokens']]){
       append(kpis,append(E('div'),E('small','',label),E('strong','',String(value))));
     }
-    append(main,kpis);
+    append(sideControls,kpis);
+    if(currentDeliverable?.trial_id===trial.id)append(main,deliveryPanel(currentDeliverable,async (action,payload)=>{
+      const base=trialPath+'/'+encodeURIComponent(trial.id)+'/deliverable';
+      try{
+        if(action==='regenerate'||action==='rollback'){
+          deliveryBusy=true;renderBody();
+          const sub=action==='regenerate'?'/regenerate':'/rollback';
+          const body=action==='regenerate'?{feedback:(payload&&payload.feedback)||''}:{version:(payload&&payload.version)||''};
+          const data=await trialPost(base+sub,body);
+          currentDeliverable=data.deliverable||currentDeliverable;
+          deliveryVersions=data.versions||deliveryVersions;
+          deliveryFeedback='';
+          trialMessage=action==='regenerate'?'已按意见重新生成，可打开应用查看效果。':'已回退到指定版本。';
+        }else{
+          const data=await trialPost(base+'/'+action,{});
+          currentDeliverable.runtime=data;
+          trialMessage=action==='run'
+            ?(data.running?'应用已启动：'+(data.url||''):'启动失败：'+(data.error||'未知错误'))
+            :'应用已停止';
+        }
+      }catch(error){trialMessage='操作失败：'+error.message;}
+      finally{deliveryBusy=false;renderBody();}
+    }));
     const detail=E('div','st-run-detail'), graphPane=E('div','st-run-panel'), inspector=E('div','st-run-panel');
     append(detail,graphPane,inspector);
     append(main,detail);
     const byId=new Map(tasks.map(task=>[task.task_id,task]));
     const selectedTask=byId.get(selectedTrialNode)||byId.get(trial.waiting_node)||byId.get(trial.failed_node)||tasks[0];
-    append(graphPane,E('h4','','依赖与调度波次'));
-    validate(trial.version.snapshot).waves.forEach((wave,index)=>{
-      const strip=E('div','st-wave-nodes');
-      for(const id of wave){
-        const task=byId.get(id), node=trial.nodes[id];
-        const tile=btn('',()=>{selectedTrialNode=id;renderBody();},'st-wave-node'+(id===selectedTask.task_id?' active':''));
-        append(tile,E('strong','',task.title),E('small','',id+' · '+trialLabels[node.status]));
-        append(strip,tile);
-      }
-      append(graphPane,append(E('div','st-wave'),E('small','','波次 '+(index+1)),strip));
-    });
-    const id=selectedTask.task_id, node=trial.nodes[id];
-    append(inspector,E('h4','','节点检查'),E('strong','',selectedTask.title));
-    const meta=E('dl','st-node-meta');
-    for(const [label,value] of [['状态',trialLabels[node.status]],['角色',roleInfo(selectedTask.role)[0]],
-      ['依赖',selectedTask.dependencies.join('、')||'—'],['计划交付物',selectedTask.deliverable],
-      ['关联需求',(selectedTask.requirement_ids||[]).join('、')||'—'],
-      ['开始时间',node.started_at?new Date(node.started_at).toLocaleString():'—'],
-      ['检查记录',node.evidence||'—']]){
-      append(meta,E('dt','',label),E('dd','',value));
-    }
-    append(inspector,meta);
-    if(trial.version.snapshot.review_brief&&nodeReviewRoles[selectedTask.role]){
-      if(node.status==='PASSED'){
-        append(inspector,action('调用真实'+nodeReviewRoles[selectedTask.role],async()=>{
-          currentTrial=(await trialPost(trialPath+'/'+encodeURIComponent(trial.id)+'/node-review',{node_id:id})).trial;
-          await refreshTrials();
-        },'st-primary'));
-      }else append(inspector,E('p','','推进此节点后可发起模型评审。'));
-    }else if(nodeReviewRoles[selectedTask.role]){
-      append(inspector,E('p','','从项目输入生成包含需求基线的草案并锁版，可为该节点调用模型评审。'));
+    const waveHead=E('div','st-run-panel-head');
+    append(waveHead,E('h4','','执行流程图 · 实时状态'));
+    append(graphPane,waveHead);
+    const flowStates=runtimeView&&runtimeView.trialId===trial.id?runtimeView.steps[runtimeView.index].states:Object.fromEntries(Object.keys(trial.nodes||{}).map(k=>[k,trial.nodes[k].status]));
+    append(graphPane,workbenchFlow(trial,flowStates));
+    const id=selectedTask.task_id, node=trial.nodes[id]||{};
+    const shownState=runtimeView&&runtimeView.trialId===trial.id?runtimeState(id):node.status;
+    const fmtTime=v=>v?new Date(v).toLocaleString():'—';
+    const fmtDuration=()=>{
+      if(!node.started_at||!node.finished_at)return '—';
+      const ms=new Date(node.finished_at)-new Date(node.started_at);
+      return ms<1000?Math.round(ms)+' ms':(ms/1000).toFixed(2)+' s';
+    };
+    const waveNo=(validate(trial.version.snapshot).waves||[]).findIndex(w=>w.includes(id))+1;
+    const nodeMeta=pairs=>{const dl=E('dl','st-node-meta compact');for(const [label,value] of pairs)append(dl,E('dt','',label),E('dd','',value||'—'));return dl;};
+    const nodeSection=(title,open=true)=>{
+      const box=E('details','st-detail-section'+(open?'':' muted'));if(open)box.open=true;
+      append(box,E('summary','',title));const inner=E('div','st-detail-body');box.appendChild(inner);inspector.appendChild(box);return inner;
+    };
+    const emptyNote=text=>E('p','st-inspector-note',text);
+    const nodeEvents=(trial.events||[]).filter(e=>e.node_id===id);
+    const nodeEvidence={trial_id:trial.id,node_id:id,state:shownState,task:selectedTask,node,events:nodeEvents};
+    const copyNodeEvidence=()=>{
+      const text=JSON.stringify(nodeEvidence,null,2);
+      if(global.navigator?.clipboard?.writeText)global.navigator.clipboard.writeText(text).then(()=>{trialMessage='已复制节点证据 JSON';renderBody();}).catch(()=>{download(id+'-evidence.json',text);});
+      else download(id+'-evidence.json',text);
+    };
+    const downloadNodeReport=()=>{
+      const lines=['# 节点报告 · '+selectedTask.title,'','- 试运行：'+trial.id,'- 节点：'+id,'- 状态：'+(RT_LABELS[shownState]||shownState||'—'),'- 角色：'+roleInfo(selectedTask.role)[0],'- 波次：'+(waveNo||'—'),'','## 任务定义','',selectedTask.description||'—','','验收条件：'+(selectedTask.acceptance_criteria||'—'),'','交付物：'+(selectedTask.deliverable||'—'),'','## 执行信息','',JSON.stringify(node,null,2),'','## 节点事件','',...nodeEvents.map(e=>'- '+e.seq+' · '+fmtTime(e.time)+' · '+(eventLabels[e.type]||e.type)),''];
+      download('node-'+id+'.md',lines.join('\n'),'text/markdown');
+    };
+    const nodeHead=E('div','st-node-inspector-head');
+    append(nodeHead,
+      E('div','st-inspector-id',id+' · '+roleInfo(selectedTask.role)[0]+' · 波次 '+(waveNo||'—')),
+      E('h4','',selectedTask.title),
+      E('span','st-run-state rt-'+shownState,RT_LABELS[shownState]||trialLabels[shownState]||shownState||'—'));
+    inspector.appendChild(nodeHead);
+    const inspectorTools=E('div','studio-tools st-node-inspector-tools');
+    append(inspectorTools,btn('复制证据 JSON',copyNodeEvidence),btn('下载节点报告',downloadNodeReport));
+    inspector.appendChild(inspectorTools);
+
+    const defBody=nodeSection('任务定义',true);
+    append(defBody,nodeMeta([['角色',roleInfo(selectedTask.role)[0]],['计划交付物',selectedTask.deliverable],['关联需求',(selectedTask.requirement_ids||[]).join('、')],['任务描述',selectedTask.description],['验收条件',selectedTask.acceptance_criteria]]));
+    const depBox=E('div','st-node-links');
+    append(depBox,E('strong','','上游依赖：'));
+    (selectedTask.dependencies||[]).forEach(d=>{depBox.appendChild(btn(d,()=>{selectedTrialNode=d;renderBody();}));});
+    if(!(selectedTask.dependencies||[]).length)depBox.appendChild(E('span','','无'));
+    append(depBox,E('strong','','下游影响：'));
+    const downstream=tasks.filter(t=>(t.dependencies||[]).includes(id)).map(t=>t.task_id);
+    downstream.forEach(d=>{depBox.appendChild(btn(d,()=>{selectedTrialNode=d;renderBody();}));});
+    if(!downstream.length)depBox.appendChild(E('span','','无'));
+    defBody.appendChild(depBox);
+
+    const execBody=nodeSection('执行概览',true);
+    append(execBody,nodeMeta([['状态',RT_LABELS[shownState]||trialLabels[shownState]||shownState],['开始时间',fmtTime(node.started_at)],['结束时间',fmtTime(node.finished_at)],['耗时',fmtDuration()],['检查记录',node.evidence]]));
+    if(runtimeView&&runtimeView.trialId===trial.id){
+      const step=runtimeView.steps[runtimeView.index];
+      append(execBody,nodeMeta([['当前回放步骤',(runtimeView.index+1)+' / '+runtimeView.steps.length],['当前事件',step?.label||'—'],['事件节点',step?.event?.node_id||'—']]));
     }
 
-    const testOutcomes={accepted:'报名成功',duplicate:'重复报名',full:'名额已满'};
-    for(const attempt of node.test_attempts||[]){
-      const evidence=E('details','st-run-evidence');
-      evidence.open=true;
-      const fixture=attempt.fixture==='healthy'?'修正版样例':'容量缺陷样例';
-      append(evidence,E('summary','','第 '+attempt.attempt_no+' 次 · '+fixture+' · '+(attempt.passed?'通过':'失败')),
-        E('small','',attempt.duration_ms+' ms · '+new Date(attempt.finished_at).toLocaleString()));
-      for(const result of attempt.cases){
-        const expected=testOutcomes[result.expected.result]+'，'+result.expected.count+' 人';
-        const actual=testOutcomes[result.actual.result]+'，'+result.actual.count+' 人';
-        append(evidence,append(E('div','st-intake-output'),E('strong','',(result.passed?'通过 · ':'失败 · ')+result.name),
-          E('p','','预期 '+expected+' · 实际 '+actual)));
+    const timelineBody=nodeSection('执行时间线',false);
+    if(nodeEvents.length){
+      const tl=E('div','st-timeline');
+      nodeEvents.forEach(e=>{
+        const extra=[e.review_id&&('评审 '+e.review_id),e.outcome&&('结果 '+e.outcome)].filter(Boolean).join(' · ');
+        append(tl,append(E('div','st-timeline-row'),E('b','',String(e.seq)),E('span','',eventLabels[e.type]||e.type+(extra?' · '+extra:'')),E('small','',fmtTime(e.time))));
+      });
+      timelineBody.appendChild(tl);
+    }else timelineBody.appendChild(emptyNote('该节点暂无事件记录。'));
+
+    const implBody=nodeSection('生成产物',!!node.implementation);
+    if(node.implementation){
+      const impl=node.implementation,usage=impl.usage||{};
+      append(implBody,nodeMeta([['生成模式',impl.mode],['工作区',impl.workspace],['文件数量',(impl.files||[]).length],['Token','prompt '+usage.prompt_tokens+' / completion '+usage.completion_tokens+' / total '+usage.total_tokens+(usage.prompt_cache_hit_tokens?' / cache hit '+usage.prompt_cache_hit_tokens:'')]]));
+      (impl.files||[]).forEach(f=>{
+        const item=E('details','st-run-evidence');
+        append(item,E('summary','',f.path+' · '+(f.rationale||'实现文件')));
+        const pre=E('pre','','加载中…');
+        item.addEventListener('toggle',async()=>{
+          if(!item.open||pre.dataset.loaded)return;
+          try{
+            const d=await liveRequest(trialPath+'/'+encodeURIComponent(trial.id)+'/artifacts/'+encodeURIComponent(id));
+            const hit=(d.files||[]).find(x=>x.path===f.path);
+            pre.textContent=hit?hit.content:'（文件未找到）';pre.dataset.loaded='1';
+          }catch(e){pre.textContent='读取失败：'+e.message;}
+        });
+        append(item,pre);implBody.appendChild(item);
+      });
+      if(impl.notes)append(implBody,E('pre','',impl.notes));
+    }else implBody.appendChild(emptyNote('该节点暂无生成产物记录。'));
+
+    const testBody=nodeSection('测试证据',!!(node.test_attempts||[]).length);
+    if((node.test_attempts||[]).length){
+      const testOutcomes={accepted:'报名成功',duplicate:'重复报名',full:'名额已满'};
+      const caseText=c=>{
+        if(c.expected&&c.actual&&('result' in c.expected))return '预期 '+(testOutcomes[c.expected.result]||c.expected.result)+' · '+c.expected.count+' 人；实际 '+(testOutcomes[c.actual.result]||c.actual.result)+' · '+c.actual.count+' 人';
+        return JSON.stringify(c);
+      };
+      for(const attempt of node.test_attempts){
+        const evidence=E('details','st-run-evidence');evidence.open=true;
+        append(evidence,E('summary','','第 '+attempt.attempt_no+' 次 · '+(attempt.fixture==='healthy'?'修正版样例':attempt.fixture==='capacity-defect'?'容量缺陷样例':attempt.fixture||'默认样例')+' · '+(attempt.passed?'通过':'失败')),
+          E('small','',(attempt.duration_ms||0)+' ms · '+fmtTime(attempt.finished_at)));
+        if(attempt.error)append(evidence,E('p','st-intake-problem',attempt.error));
+        for(const result of attempt.cases||[])append(evidence,append(E('div','st-intake-output'),E('strong','',(result.passed?'通过 · ':'失败 · ')+(result.name||'用例')),E('p','',caseText(result))));
+        testBody.appendChild(evidence);
       }
-      append(inspector,evidence);
-    }
-    for(const review of node.reviews||[]){
-      const evidence=E('details','st-run-evidence');
-      append(evidence,E('summary','',(review.status==='SUCCEEDED'?'评审完成':'评审失败')+' · '+review.model+' · '+review.duration_ms+' ms'),
-        E('small','',review.review_id),
-        E('p','',review.result?.summary||review.error||''),
-        E('small','','Token '+(review.usage?.total_tokens??'—')));
-      for(const item of review.result?.findings||[]){
-        append(evidence,E('p','',[item.requirement_id,item.issue,item.suggestion].filter(Boolean).join(' · ')));
+    }else testBody.appendChild(emptyNote('该节点暂无测试记录。'));
+
+    const reviewBody=nodeSection('模型评审',!!(node.reviews||[]).length);
+    if(trial.version.snapshot.review_brief&&nodeReviewRoles[selectedTask.role]){
+      if(node.status==='PASSED')reviewBody.appendChild(action('调用真实'+nodeReviewRoles[selectedTask.role],async()=>{
+        currentTrial=(await trialPost(trialPath+'/'+encodeURIComponent(trial.id)+'/node-review',{node_id:id})).trial;
+        await refreshTrials();
+      },'st-primary'));
+      else append(reviewBody,emptyNote('推进此节点后可发起模型评审。'));
+    }else if(nodeReviewRoles[selectedTask.role])append(reviewBody,emptyNote('从项目输入生成包含需求基线的草案并锁版，可为该节点调用模型评审。'));
+    if((node.reviews||[]).length){
+      for(const review of node.reviews){
+        const evidence=E('details','st-run-evidence');
+        append(evidence,E('summary','',(review.status==='SUCCEEDED'?'评审完成':'评审失败')+' · '+(review.model||'—')+' · '+(review.duration_ms||0)+' ms'),
+          E('small','',review.review_id),E('p','',review.result?.summary||review.error||''),E('small','','Token '+(review.usage?.total_tokens??'—')));
+        for(const item of review.result?.findings||[])append(evidence,E('p','',[item.requirement_id,item.issue,item.suggestion].filter(Boolean).join(' · ')));
+        for(const step of review.result?.next_steps||[])append(evidence,E('p','','建议：'+step));
+        reviewBody.appendChild(evidence);
       }
-      append(inspector,evidence);
-    }
+    }else reviewBody.appendChild(emptyNote('该节点暂无模型评审记录。'));
 
     const audit=E('section','st-run-panel st-run-audit'), filter=E('select');
     filter.setAttribute('aria-label','事件筛选');
@@ -646,9 +1588,159 @@
   async function readRemote(){
     try{const r=await fetch('/api/runs',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const d=await r.json();remoteRuns=Array.isArray(d.runs)?d.runs:[];backendState='读取了 '+remoteRuns.length+' 条后端运行记录';}catch(e){backendState='读取后端历史失败：'+e.message;}renderBody();
   }
+  // ===== Agent 讨论生成规格（从 Submission 移植，自包含） =====
+  const DISCUSS_ROLES={pm:'产品 Agent',architect:'架构 Agent',developer:'开发 Agent',tester:'测试 Agent',ux:'体验 Agent'};
+  const DISCUSS_STAGES={PROPOSING:'五个角色正在独立提案',CRITIQUING:'各角色正在交叉质疑',SYNTHESIZING:'正在汇总需求基线',AWAITING_APPROVAL:'待确认需求基线',DESIGN_REVIEW:'待确认 Design Spec',APPROVED:'规格已冻结',FAILED:'讨论失败'};
+  let discussRecord=null,discussTimer=null;
+  function stopDiscussWatch(){if(discussTimer){clearTimeout(discussTimer);discussTimer=null;}}
+  function discussCard(title,lines){
+    const card=E('div','st-intake-feature');
+    append(card,E('div','st-intake-feature-head',title));
+    (lines||[]).forEach(line=>append(card,E('div','st-intake-output',line)));
+    return card;
+  }
+  async function discussApi(path,body){
+    const opt=body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{};
+    const r=await fetch(path,{cache:'no-store',...opt});
+    const d=await r.json();
+    if(!r.ok)throw Error(d.error||('HTTP '+r.status));
+    return d;
+  }
+  function watchDiscuss(){
+    stopDiscussWatch();
+    if(!discussRecord)return;
+    if(['PROPOSING','CRITIQUING','SYNTHESIZING'].includes(discussRecord.status)){
+      discussTimer=setTimeout(async()=>{
+        try{const u=await discussApi('/api/final/discussions/'+discussRecord.id);if(discussRecord)renderDiscuss(u);}catch(e){mark('讨论轮询失败：'+e.message);}
+      },700);
+    }
+  }
+  function renderDiscuss(record){
+    if(record)discussRecord=record;
+    stopDiscussWatch();
+    const p=E('div','studio-view');
+    append(p,E('div','studio-eyebrow','MULTI-AGENT / REQUIREMENT SPEC'),E('h3','','Agent 讨论生成规格'),
+      E('p','','五个角色（产品 / 架构 / 开发 / 测试 / 体验）先独立提案，再交叉质疑，汇总为需求基线，经设计评审后冻结为 Design Spec。本地规则无需密钥；勾选在线模型则调用后端已配置的模型。'));
+    const idea=E('input');idea.type='text';idea.placeholder='例如：我想做一个校园活动报名网页，支持创建活动、学生报名、名额已满时拒绝';
+    idea.value=(discussRecord&&discussRecord.idea)||'';idea.style.width='100%';
+    const online=E('input');online.type='checkbox';
+    const modeLabel=E('label','check');append(modeLabel,online,E('span','','使用在线模型讨论'));
+    const startBtn=btn('发起 Agent 讨论',async()=>{
+      const text=idea.value.trim();if(!text){mark('请先填写项目想法');return;}
+      startBtn.disabled=true;mark('');
+      try{
+        const r=await discussApi('/api/final/discussions',{idea:text,mode:online.checked?'model':'local'});
+        renderDiscuss(r);
+      }catch(e){mark('发起讨论失败：'+e.message);startBtn.disabled=false;}
+    },'st-primary');
+    const actions=E('div','studio-tools');append(actions,startBtn,modeLabel);
+    const form=E('div','st-form');append(form,E('label','','项目想法'),idea,actions);p.appendChild(form);
+    const rec=discussRecord;
+    if(!rec){p.appendChild(E('div','st-empty','尚未发起讨论。填写想法后点击「发起 Agent 讨论」。'));body.replaceChildren(p);watchDiscuss();return;}
+    const status=E('div','st-run-notice','第 '+(rec.revision||1)+' 轮 · '+(rec.mode==='model'?'在线模型':'本地规则')+' · '+(DISCUSS_STAGES[rec.status]||rec.status)+(rec.error?' · '+rec.error:''));
+    p.appendChild(status);
+    if(rec.proposals&&rec.proposals.length){
+      p.appendChild(E('h4','','角色独立提案'));
+      rec.proposals.forEach(item=>p.appendChild(discussCard(DISCUSS_ROLES[item.role]||item.role,item.points)));
+    }
+    if(rec.critiques&&rec.critiques.length){
+      p.appendChild(E('h4','','交叉质疑与建议'));
+      rec.critiques.forEach(item=>p.appendChild(discussCard((DISCUSS_ROLES[item.author]||item.author)+' → '+(DISCUSS_ROLES[item.target]||item.target),[item.concern,item.suggestion])));
+    }
+    if(rec.consensus){
+      p.appendChild(E('h4','','需求基线（共识）'));
+      (rec.consensus.requirements||[]).forEach(item=>p.appendChild(discussCard(item.title,[item.acceptance])));
+      if(rec.consensus.decisions&&rec.consensus.decisions.length)p.appendChild(discussCard('讨论取舍',rec.consensus.decisions));
+      if(rec.consensus.open_questions&&rec.consensus.open_questions.length)p.appendChild(discussCard('待澄清',rec.consensus.open_questions));
+    }
+    if(rec.status==='AWAITING_APPROVAL'&&rec.consensus){
+      const clarify=E('input');clarify.type='text';clarify.placeholder='可选：对基线的补充说明';clarify.style.width='100%';
+      const operator=E('input');operator.value='产品经理';operator.style.maxWidth='180px';
+      const approve=btn('确认基线并进入设计',async()=>{
+        approve.disabled=true;
+        try{const r=await discussApi('/api/final/discussions/'+rec.id+'/approve',{operator:operator.value||'产品经理',clarification:clarify.value});renderDiscuss(r);}catch(e){mark('确认失败：'+e.message);approve.disabled=false;}
+      },'st-primary');
+      const row=E('div','studio-tools');append(row,operator,clarify,approve);p.appendChild(row);
+    }
+    if(rec.status==='DESIGN_REVIEW'&&rec.contract){
+      p.appendChild(E('h4','','Design Spec（工程契约）'));
+      const res=E('input');res.type='text';res.value=rec.contract.resource||'';res.placeholder='资源名，如 entries';res.style.maxWidth='220px';
+      const save=btn('确认 Design Spec',async()=>{
+        save.disabled=true;
+        try{const contract={...rec.contract,resource:res.value.trim()||rec.contract.resource};const r=await discussApi('/api/final/discussions/'+rec.id+'/confirm-design',{operator:'设计师',contract});renderDiscuss(r);}catch(e){mark('确认规格失败：'+e.message);save.disabled=false;}
+      },'st-primary');
+      const row=E('div','studio-tools');append(row,E('span','','资源名'),res,save);p.appendChild(row);
+      p.appendChild(E('pre','',JSON.stringify(rec.contract,null,2)));
+    }
+    if(rec.spec){
+      p.appendChild(E('h4','','已冻结规格 · '+rec.spec.title));
+      p.appendChild(E('div','st-intake-output',rec.spec.title+' · '+(rec.spec.requirements||[]).length+' 条已确认需求 · '+rec.spec.spec_id));
+      const load=btn('载入规格到流程画布',()=>{
+        try{
+          const spec=rec.spec;
+          const tasks=(spec.stages||[]).map((st,idx)=>({task_id:st.stage_id||('S-'+(idx+1)),title:st.name,role:st.role,dependencies:st.depends_on||[],deliverable:st.deliverable,priority:10,description:'',acceptance_criteria:(st.acceptance_criteria||[]).join('；'),model_profile:'default',status:'PLANNED',x:35+(idx%3)*223,y:48+Math.floor(idx/3)*174}));
+          graph={...graph,name:spec.title,tasks:tasks.length?tasks:graph.tasks};
+          selected=graph.tasks[0]&&graph.tasks[0].task_id;mark('');save();
+          mark('已将规格 '+spec.spec_id+' 载入流程画布');setTab('canvas');
+        }catch(e){mark('载入画布失败：'+e.message);}
+      },'st-primary');
+      const dspec=btn('下载规格 JSON',()=>download(spec_id_name(rec.spec)+'.json',JSON.stringify(rec.spec,null,2)));
+      const row=E('div','studio-tools');append(row,load,dspec);p.appendChild(row);
+    }
+    body.replaceChildren(p);
+    watchDiscuss();
+  }
+  function spec_id_name(spec){return (spec&&spec.spec_id)||'design-spec';}
+  function renderDeliveries(){
+    const panel=E('div','studio-view');
+    append(panel,E('div','studio-eyebrow','HISTORY / GENERATED CODE'),E('h3','','历史任务 · 已产出前后端代码'),E('p','','以下是已跑通并生成可运行前后端代码的试运行。选择左侧「历史任务」下拉框切换项目。'));
+    const actions=E('div','studio-tools');append(actions,btn('刷新清单',async()=>{await loadDeliveries();renderBody();}));panel.appendChild(actions);
+    if(!selectedDelivery){panel.appendChild(E('div','st-empty','请从左侧「历史任务」下拉框选择一个任务'));body.appendChild(panel);return;}
+    const d=selectedDelivery;
+    append(panel,E('h3','',deliveryName(d)),E('p','','试运行 '+d.trial_id+' · 模式 '+(d.mode||'—')));
+    const meta=E('div','st-intake-checks');
+    [['项目',d.project],['试运行 ID',d.trial_id],['端口',String(d.port||'—')],['启动命令',d.run||'—'],['访问地址',d.url||'—']].forEach(([k,v])=>append(meta,append(E('div','st-intake-check'),E('b','',k+'：'),E('span','',v))));
+    panel.appendChild(meta);
+    append(panel,E('h4','','已生成文件'),...((d.files||[]).map(f=>E('div','st-intake-output',f))));
+    const ops=E('div','studio-tools');
+    append(ops,btn('打开应用',()=>launchDelivery(d)));
+    append(ops,btn('查看源码与交付',()=>openTrialDelivery(d.trial_id)));
+    panel.appendChild(ops);body.appendChild(panel);
+  }
+  async function openTrialDelivery(trialId){
+    try{
+      const resp=await fetch('/api/studio/workflow-trials/'+encodeURIComponent(trialId)+'/deliverable',{cache:'no-store'});
+      if(!resp.ok)throw Error('HTTP '+resp.status);
+      const data=await resp.json();currentDeliverable=data.deliverable;await loadDeliveryVersions(trialId);openTrials();
+    }catch(e){notice='读取交付详情失败：'+e.message;renderStatus();}
+  }
+  async function launchDelivery(d){
+    const base='/api/studio/workflow-trials/'+encodeURIComponent(d.trial_id)+'/deliverable';
+    let url=d.url||'';
+    try{
+      let resp=await fetch(base+'/run',{cache:'no-store'});
+      let state=resp.ok?await resp.json():{};
+      if(!state.running){
+        notice='正在启动 '+d.project+' 的交付服务…';renderStatus();
+        resp=await fetch(base+'/run',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+        if(!resp.ok){const t=await resp.text();throw Error(t.slice(0,120));}
+        state=await resp.json();
+      }
+      for(let i=0;i<20&&!state.running;i++){
+        await new Promise(r=>setTimeout(r,300));
+        const s=await fetch(base+'/run',{cache:'no-store'});
+        if(s.ok)state=await s.json();
+      }
+      url=(state.running&&state.url)||state.preferred_url||url;
+      if(!url)throw Error('未获取到访问地址');
+      notice='已启动 '+d.project+'：'+url;renderStatus();
+      global.open(url,'_blank');
+    }catch(e){notice='启动应用失败：'+e.message;renderStatus();}
+  }
+
   function renderHistory(){
     const panel=E('div','studio-view');append(panel,E('h3','','试运行与历史追溯'),E('p','','本地试运行仅检查可执行结构与调度波次；真实运行通过 P6 API 读取，两类记录明确区分。'));
-    const actions=E('div','studio-tools');append(actions,btn('读取真实后端历史',readRemote,'st-primary'),btn('返回画布',()=>setTab('canvas')),btn('打开原审计页面',()=>global.P5ActivatePage('audit')));
+    const actions=E('div','studio-tools');append(actions,btn('读取真实后端历史',readRemote,'st-primary'),btn('返回画布',()=>setTab('canvas')));
     panel.appendChild(actions);panel.appendChild(E('p','',backendState));
     if(history.length)history.forEach((h,i)=>{
       const row=E('div','st-history-item');append(row,append(E('div'),E('b','',h.name+' · '+(h.result.valid?'结构校验通过':'结构校验失败')),E('small','',h.id+' · '+new Date(h.time).toLocaleString()+' · 本地试算')),btn('查看波次',()=>{const box=doc.getElementById('st-dry-detail');clear(box);box.appendChild(E('h3','',h.id+' · 试运行详情'));if(h.result.issues.length)box.appendChild(E('pre','',h.result.issues.join('\n')));const line=E('div','st-timeline');h.result.waves.forEach((wave,j)=>append(line,append(E('div','st-timeline-row'),E('b','','WAVE '+(j+1)),E('span','',wave.map(id=>h.graph.tasks.find(t=>t.task_id===id)?.title||id).join(' / ')),E('small','',wave.length+' 节点'))));box.appendChild(line);box.scrollIntoView({block:'nearest'});}));panel.appendChild(row);
@@ -658,6 +1750,19 @@
     panel.appendChild(E('h3','','真实后端运行'));remoteRuns.forEach(r=>{const id=r.run_id||r.runId;if(!id)return;append(panel,append(E('div','st-history-item'),append(E('div'),E('b','',id),E('small','',String(r.status||'已记录'))),btn('证据详情',async()=>{try{const resp=await fetch('/api/runs/'+encodeURIComponent(id));if(!resp.ok)throw Error('HTTP '+resp.status);remoteDetail=await resp.json();}catch(e){remoteDetail={error:e.message};}renderBody();})));});if(!remoteRuns.length)panel.appendChild(E('div','st-empty','尚未读取真实运行，或后端无记录'));if(remoteDetail)panel.appendChild(E('pre','',JSON.stringify(remoteDetail,null,2)));body.appendChild(panel);
   }
   header();
+  const historyTrigger=doc.getElementById('history-task-trigger');
+  if(historyTrigger)historyTrigger.addEventListener('click',()=>toggleHistoryPanel());
+  const historyMore=doc.getElementById('history-task-more');
+  if(historyMore)historyMore.addEventListener('click',()=>{histCollapsed.value=!histCollapsed.value;renderHistoryPanel();});
+  const archiveToggle=doc.getElementById('history-task-archived-toggle');
+  if(archiveToggle)archiveToggle.addEventListener('click',()=>{histShowArchived.value=!histShowArchived.value;renderHistoryPanel();});
+  doc.addEventListener('click',e=>{
+    const menu=doc.getElementById('hist-context-menu');
+    if(menu&&!menu.contains(e.target))closeHistMenu();
+    const panel=doc.getElementById('history-task-panel'),trigger=doc.getElementById('history-task-trigger');
+    if(panel&&trigger&&!panel.hidden&&!panel.contains(e.target)&&!trigger.contains(e.target))toggleHistoryPanel(false);
+  });
+  loadDeliveries();
   const page=doc.getElementById('studio-page');
   function syncPage(){doc.body.classList.toggle('studio-open',page.classList.contains('active'));}
   new MutationObserver(syncPage).observe(page,{attributes:true,attributeFilter:['class']});

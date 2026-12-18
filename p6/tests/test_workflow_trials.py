@@ -1,7 +1,7 @@
 import copy
 import pytest
 
-from p6.workflow_trials import WorkflowTrials
+from p6.workflow_trials import WorkflowTrials, render_trial_log
 
 
 def graph():
@@ -143,3 +143,158 @@ def test_acceptance_failure_retry_and_downstream_gate(tmp_path):
     assert [e["type"] for e in record["events"] if e["type"].startswith("TEST_")] == [
         "TEST_FAILED", "TEST_RETRY", "TEST_PASSED"
     ]
+
+
+def test_dev_agent_failure_is_not_marked_passed(tmp_path, monkeypatch):
+    """开发 Agent 抛异常必须让节点转 FAILED，而不是伪装成 PASSED。"""
+    import orchestrator.sandbox.dev_agent as dev_agent
+
+    calls = []
+
+    class ExplodingAgent:
+        def implement(self, *args, **kwargs):
+            calls.append(1)
+            raise RuntimeError("API 连接失败")
+
+    monkeypatch.setattr(dev_agent, "DevAgent", ExplodingAgent)
+    monkeypatch.setenv("P6_DEV_AGENT", "1")
+
+    db_path = tmp_path / "dev-failure.db"
+    service = WorkflowTrials(db_path)
+    draft = graph()
+    draft["tasks"][0]["role"] = "developer"
+    version = service.freeze(draft)
+    record = service.create_trial(version["id"])
+
+    record = service.act(record["id"], "advance", len(record["events"]))
+    assert calls, "应实际调用开发 Agent"
+    assert record["status"] == "FAILED"
+    assert record["failed_node"] == "A"
+    node = record["nodes"]["A"]
+    assert node["status"] == "FAILED"
+    assert "RuntimeError" in node["evidence"]
+    assert "API 连接失败" in node["evidence"]
+    assert "已按规则放行" not in node["evidence"]
+    failure_events = [e for e in record["events"] if e["type"] == "DEV_FAILED"]
+    assert len(failure_events) == 1
+    assert failure_events[0]["error_type"] == "RuntimeError"
+    assert WorkflowTrials(db_path).get(record["id"])["status"] == "FAILED"
+
+    # 人工修复后重试：节点回到 PENDING，可继续推进至完成
+    monkeypatch.setattr(dev_agent, "DevAgent", lambda: object())
+    monkeypatch.setenv("P6_DEV_AGENT", "0")
+    record = service.act(record["id"], "retry_dev", len(record["events"]))
+    assert record["status"] == "RUNNING"
+    assert record["nodes"]["A"]["status"] == "PASSED"
+    # 调度器一次推进一波：下一次 advance 才派发依赖 A 的审批节点
+    record = service.act(record["id"], "advance", len(record["events"]))
+    assert record["status"] == "WAITING_HUMAN"
+    record = service.act(record["id"], "approve", len(record["events"]))
+    record = service.act(record["id"], "advance", len(record["events"]))
+    assert record["status"] == "COMPLETED"
+    assert [e["type"] for e in record["events"] if e["type"].startswith("DEV_")] == [
+        "DEV_FAILED", "DEV_RETRY"
+    ]
+
+
+def test_developer_success_is_marked_passed_once(tmp_path, monkeypatch):
+    """开发节点成功后必须落 PASSED，避免下次 advance 重复派发同一任务。"""
+    import types
+    import orchestrator.sandbox.dev_agent as dev_agent
+
+    calls = []
+
+    class FakeImplementation:
+        mode = "mock"
+        notes = "done"
+        files = (types.SimpleNamespace(path="app/x.py", rationale="实现"),)
+        patch = ""
+        usage = {}
+
+    class FakeAgent:
+        def implement(self, *args, **kwargs):
+            calls.append(args[0].task_id)
+            return FakeImplementation()
+
+    monkeypatch.setattr(dev_agent, "DevAgent", FakeAgent)
+    monkeypatch.setenv("P6_DEV_AGENT", "1")
+
+    service = WorkflowTrials(tmp_path / "dev-once.db")
+    draft = graph()
+    draft["tasks"][0]["role"] = "developer"
+    version = service.freeze(draft)
+    record = service.create_trial(version["id"])
+
+    record = service.act(record["id"], "advance", len(record["events"]))
+    assert record["nodes"]["A"]["status"] == "PASSED"
+    assert record["nodes"]["A"]["evidence"].startswith("开发 Agent 已生成")
+    checked = [e for e in record["events"] if e["type"] == "NODE_CHECKED" and e["node_id"] == "A"]
+    assert len(checked) == 1
+
+    # 下一轮推进不应再次执行已通过的开发节点
+    before = len(calls)
+    service.act(record["id"], "advance", len(record["events"]))
+    assert len(calls) == before
+
+
+def test_tester_without_workspace_does_not_fake_pass(tmp_path):
+    """TEST 节点若拿不到开发工作区，必须失败，不能写假绿灯。"""
+    service = WorkflowTrials(tmp_path / "tester.db")
+    draft = graph()
+    draft["tasks"][1].update(role="tester", dependencies=["A"])
+    version = service.freeze(draft)
+    record = service.create_trial(version["id"])
+    record = service.act(record["id"], "advance", len(record["events"]))
+    assert record["nodes"]["A"]["status"] == "PASSED"
+    # B 依赖 A（requirement，无 workspace），应判 FAILED_TEST 而非 PASSED
+    record = service.act(record["id"], "advance", len(record["events"]))
+    assert record["nodes"]["B"]["status"] == "FAILED_TEST"
+    assert "无法验收" in record["nodes"]["B"]["evidence"]
+
+
+def test_developer_usage_is_recorded_in_trial_events(tmp_path, monkeypatch):
+    """模型调用的 token 用量必须进入试运行记录，供成本展示。"""
+    import types
+    import orchestrator.sandbox.dev_agent as dev_agent
+
+    class FakeImplementation:
+        mode = "real"
+        notes = "done"
+        files = (types.SimpleNamespace(path="app/x.py", rationale="实现"),)
+        patch = ""
+        usage = {}
+        usage = {"prompt_tokens": 120, "completion_tokens": 80, "total_tokens": 200}
+
+    class FakeAgent:
+        def implement(self, *args, **kwargs):
+            return FakeImplementation()
+
+    monkeypatch.setattr(dev_agent, "DevAgent", FakeAgent)
+    monkeypatch.setenv("P6_DEV_AGENT", "1")
+
+    service = WorkflowTrials(tmp_path / "usage.db")
+    draft = graph()
+    draft["tasks"][0]["role"] = "developer"
+    version = service.freeze(draft)
+    record = service.act(version["id"] and service.create_trial(version["id"])["id"],
+                         "advance", 1)
+    # 用 get 取最新记录，事件序号随之变化
+    record = service.get(record["id"])
+    usage_events = [e for e in record["events"] if e.get("usage")]
+    assert usage_events
+    assert usage_events[0]["usage"]["total_tokens"] == 200
+    node_usage = record["nodes"]["A"]["implementation"]["usage"]
+    assert node_usage["prompt_tokens"] == 120
+
+
+def test_render_trial_log_uses_real_events_and_evidence(tmp_path):
+    service = WorkflowTrials(tmp_path / "log.db")
+    version = service.freeze(graph())
+    record = service.create_trial(version["id"])
+    record = service.act(record["id"], "advance", len(record["events"]))
+    log = render_trial_log(record)
+    assert "[TRIAL]" in log and "[EVENTS]" in log and "[NODES]" in log
+    assert "id=" + record["id"] in log
+    assert "NODE_STARTED" in log and "NODE_CHECKED" in log
+    assert "A title=需求 role=requirement status=PASSED" in log
+    assert "nodes=3" in log and "passed=1" in log

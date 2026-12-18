@@ -192,3 +192,42 @@ def test_max_tokens_can_be_overridden_by_backend_env():
     # 其他角色不受开发者覆盖影响
     client.call_json("product", "给结论")
     assert transport.calls[-1][3]["max_tokens"] == role_profile("product").max_tokens
+
+
+def test_call_json_retries_format_error_once():
+    """E04 属可重试错误：格式断裂时重试一次，成功后不再请求。"""
+    bodies = [
+        {"choices": [{"message": {"content": '{"files":[{"path"'},
+                      "finish_reason": "stop"}], "usage": {}},
+        {"choices": [{"message": {"content": '{"files":[{"path":"app/x.py"}]}'},
+                      "finish_reason": "stop"}], "usage": {}},
+    ]
+
+    class _SequenceTransport:
+        def __init__(self):
+            self.calls = []
+
+        def post(self, url, headers, payload, timeout_s):
+            self.calls.append((url, dict(payload)))
+            return bodies[min(len(self.calls) - 1, len(bodies) - 1)]
+
+    transport = _SequenceTransport()
+    client = AIClient(AIConfig(api_key="sk-test-key-1234"),
+                      transport=transport, env={})
+
+    response, payload = client.call_json("developer", "产出代码")
+
+    assert payload["files"][0]["path"] == "app/x.py"
+    assert len(transport.calls) == 2
+    assert response.call_id.startswith("AI-developer-")
+
+
+def test_call_json_gives_up_after_one_format_retry():
+    body = {"choices": [{"message": {"content": '{"broken"'},
+                         "finish_reason": "stop"}], "usage": {}}
+    client = _client(body)
+
+    with pytest.raises(SandboxOutputFormatError):
+        client.call_json("developer", "产出代码")
+
+    assert len(client._transport.calls) == 2

@@ -1,279 +1,170 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Taskflow · 软件工程工作台</title>
-  <link rel="stylesheet" href="/css/final-workbench.css">
-  <script src="/js/final-workbench.js" type="module"></script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Taskflow 骨架服务</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font: 14px/1.5 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+      min-height: 100vh; color: #17263a; background: #edf1f6;
+      display: grid; grid-template-columns: 214px minmax(0, 1fr);
+    }
+    [hidden] { display: none !important; }
+    a { color: inherit; text-decoration: none; }
+    h1 { font-size: 16px; font-weight: 650; }
+    button, input, select, textarea { font: inherit; }
+    .topbar {
+      position: sticky; top: 0; height: 100vh; z-index: 20;
+      display: flex; flex-direction: column; align-items: stretch; gap: 20px;
+      padding: 22px 13px 17px; color: #edf3fc; background: #122238;
+      border-right: 1px solid #21354d; overflow-y: auto;
+    }
+    .topbar::before {
+      content: "Taskflow"; display: block; padding: 0 7px; font-size: 21px;
+      font-weight: 700; letter-spacing: -.5px;
+    }
+    .topbar > button {
+      width: 100%; text-align: left; font-size: 12px; cursor: pointer;
+      padding: 7px 10px; border-radius: 7px; color: #c9d7e8;
+      background: transparent; border: 1px solid transparent;
+    }
+    .nav { display: flex; flex-direction: column; gap: 5px; }
+    .nav-btn {
+      font-size: 13px; cursor: pointer; padding: 9px 11px; border-radius: 7px; text-align: left;
+      color: #c9d7e8; background: transparent; border: 1px solid transparent;
+      display: flex; align-items: center; gap: 10px;
+    }
+    .nav-btn:hover, .topbar > button:hover { background: #263d58; color: #fff; border-color: #3a536f; }
+    .nav-btn.active { color: #f4bf8f; background: #263d58; border-color: #3a536f; font-weight: 650; }
+    .nav-group-label { font-size: 11px; letter-spacing: .045em; color: #a9bbd0; padding: 12px 10px 4px; border-top: 1px solid #30445d; margin-top: 6px; }
+    .nav-group-label:first-child { border-top: 0; margin-top: 0; padding-top: 2px; }
+    .hist-trigger {
+      font-size: 12px; cursor: pointer; width: 100%; padding: 9px 10px; border-radius: 7px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      color: #c9d7e8; background: transparent; border: 1px solid #30445d;
+    }
+    .hist-trigger:hover { background: #263d58; color: #fff; }
+    .hist-caret { color: #f4bf8f; font-size: 12px; }
+    .hist-panel { background: #fff; border: 1px solid var(--line,#d9e2ed); border-radius: 9px; padding: 6px; margin-top: 4px; max-height: 340px; overflow-y: auto; }
+    .hist-row { display: flex; align-items: center; gap: 4px; width: 100%; border-radius: 6px; }
+    .hist-row:hover { background: #edf4fb; }
+    .hist-row.selected { background: #e8f0f8; }
+    .hist-open {
+      flex: 1; min-width: 0; text-align: left; cursor: pointer; font-size: 12px; padding: 8px 4px 8px 9px;
+      color: #17263a; background: transparent; border: 0; display: flex; align-items: center; gap: 8px;
+    }
+    .hist-open:hover, .hist-row.selected .hist-open { color: #153d66; font-weight: 650; }
+    .hist-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .hist-pin { color: #b9741f; font-size: 11px; flex: 0 0 auto; }
+    .hist-date { color: #7b8ca1; font-size: 11px; flex: 0 0 auto; }
+    .hist-more-btn { flex: 0 0 auto; cursor: pointer; font-size: 14px; padding: 4px 7px; color: #52637a; background: transparent; border: 0; border-radius: 5px; }
+    .hist-more-btn:hover { background: #edf4fb; color: #153d66; }
+    .hist-menu { position: fixed; z-index: 99998; min-width: 168px; background: #fff; border: 1px solid #d9e2ed; border-radius: 8px; padding: 5px; box-shadow: 0 12px 32px rgba(18,34,56,.18); }
+    .hist-menu button { display: block; width: 100%; text-align: left; cursor: pointer; font-size: 12px; padding: 8px 10px; border-radius: 5px; color: #17263a; background: transparent; border: 0; }
+    .hist-menu button:hover { background: #edf4fb; color: #153d66; }
+    .hist-menu button.danger { color: #b4463c; }
+    .hist-filter { display: flex; gap: 6px; padding: 4px 4px 6px; border-top: 1px solid #e4ebf3; margin-top: 4px; }
+    .hist-filter button { flex: 1; cursor: pointer; font-size: 11px; padding: 5px; border-radius: 5px; color: #52637a; background: transparent; border: 1px solid #d9e2ed; }
+    .hist-filter button.on { color: #153d66; border-color: #8eacc8; background: #e8f0f8; }
+    .hist-more { width: 100%; text-align: center; cursor: pointer; font-size: 11px; padding: 7px; margin-top: 4px; color: #1b4e7d; background: transparent; border: 0; border-top: 1px solid #e4ebf3; }
+    .hist-more:hover { background: #edf4fb; }
+    .main { width: 100%; max-width: 1700px; min-width: 0; margin: 0 auto; padding: 0 clamp(16px, 2.7vw, 44px) 40px; }
+    @media (max-width: 900px) {
+      body { grid-template-columns: minmax(0,1fr); }
+      .topbar { position: relative; height: auto; width: 100%; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 16px; border-right: none; border-bottom: 1px solid #21354d; }
+      .topbar::before { font-size: 17px; }
+      .nav { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+      .nav-btn, .topbar > button { width: auto; text-align: center; }
+      .main { width: 100%; margin: 0 auto; padding: 16px 12px 40px; }
+    }
+    .page { display: none; }
+    .page.active { display: block; }
+    .page h2 { font-size: 20px; margin-bottom: 16px; color: #152b45; }
+    .panel { background: #fff; border: 1px solid #d9e2ed; border-radius: 11px; padding: 20px; box-shadow: 0 1px 2px #182d4209; }
+    .slot { min-height: 260px; padding: 16px; border: 1px dashed #c2d0df; border-radius: 10px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+    #flow-idea { display: block; width: 100%; min-height: 180px; resize: vertical; padding: 12px 14px; font: inherit; font-size: 14px; line-height: 1.7; color: #17263a; background: #fafcff; border: 1px solid #cad6e3; border-radius: 8px; }
+    #flow-idea:focus { outline: none; border-color: #1b4e7d; box-shadow: 0 0 0 2px rgba(27,78,125,.12); }
+    .nav-btn.disabled,.btn.disabled { opacity: .4; cursor: not-allowed; border-style: dashed; }
+  </style>
+
+
+
+  <style>
+  .nav-btn.disabled,.btn.disabled{opacity:.4;cursor:not-allowed;border-style:dashed}
+  .nav-group-label{font-size:11px;letter-spacing:.045em;color:#a9bbd0;padding:12px 10px 4px;border-top:1px solid #30445d;margin-top:6px}
+  .nav-group-label:first-child{border-top:0;margin-top:0;padding-top:2px}
+  @media (max-width: 1040px) {
+  }
+  </style>
+  <link rel="stylesheet" href="css/studio.css">
 </head>
 <body>
-  <aside class="rail">
-    <a class="brand" href="/"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span><span>Taskflow<small>软件工程工作台</small></span></a>
-    <label class="project-picker">项目<select id="projectPicker" disabled><option value="">选择已保存项目</option></select></label>
-    <nav aria-label="工作台">
-      <button data-workspace="idea" class="selected">项目入口</button>
-      <button data-workspace="discussion">Agent 讨论</button>
-      <button data-workspace="requirements">需求基线</button>
-      <button data-workspace="design">技术设计</button>
-      <button data-workspace="plan">任务编排</button>
-      <button id="runTab"><span aria-hidden="true">◷</span>执行与复盘</button>
-      <button id="deliveryTab"><span aria-hidden="true">⇩</span>源码与交付</button>
-      <button id="modelsTab"><span aria-hidden="true">⚙</span>模型与 API</button>
+
+  <header class="topbar"><nav class="nav">
+
+      <div class="nav-group-label">工作流工作区</div>
+      <button type="button" class="nav-btn" data-page="studio">流程设计器 <span class="studio-nav-new">NEW</span></button>
+      <div class="nav-group-label">历史任务</div>
+      <button type="button" id="history-task-trigger" class="hist-trigger" aria-expanded="false" aria-controls="history-task-panel">
+        <span id="history-task-label">选择已产出代码的任务…</span><span class="hist-caret">▾</span>
+      </button>
+      <div id="history-task-panel" class="hist-panel" hidden>
+        <div id="history-task-list" class="hist-list"></div>
+        <div class="hist-filter">
+          <button type="button" id="history-task-archived-toggle" class="hist-filter-btn">显示归档</button>
+        </div>
+        <button type="button" id="history-task-more" class="hist-more" hidden>查看更多</button>
+      </div>
     </nav>
-    <div class="history-title"><h2>运行历史</h2><button id="refresh" aria-label="刷新运行历史" title="刷新运行历史">↻</button></div>
-    <div id="history" class="history"></div>
-  </aside>
-  <main>
-    <header class="topbar"><h1 id="pageTitle">项目入口</h1><div id="connection" class="connection">正在连接服务</div></header>
-    <div id="notice" class="notice" role="status" hidden></div>
-    <div id="projectHandoff" class="project-handoff" hidden><span id="handoffIdea"></span><span class="status" id="handoffStatus"></span></div>
-    <section id="ideaPage" class="stage-view" data-stage="idea">
-      <section class="panel idea-panel">
-        <div class="panel-head"><div><h2>从一句想法开始</h2><p>产品、架构、开发、测试和体验角色先讨论，再由你确认需求。</p></div></div>
-        <form id="ideaForm">
-          <label class="idea-input"><span class="visually-hidden">你的想法</span><input id="idea" maxlength="160" required placeholder="例如，我想做一个能记录日常开支的网页"></label>
-          <div class="actions"><button class="primary" id="discuss" type="submit">开始多方讨论</button><label class="check"><input id="discussionOnline" type="checkbox">使用在线模型</label></div>
-        </form>
-        <p id="discussionModeHint" class="discussion-mode"></p>
-        <div class="idea-examples" aria-label="填入一句想法">
-          <button data-idea="我想做一个带分类预算、月报和作废流程的个人账本">预算账本</button><button data-idea="我想做一个校园即时聊天工具">即时聊天</button><button data-idea="我想做一个学生分享笔记的社区">笔记社区</button>
-        </div>
-        <div class="actions stage-actions">
-          <button id="resumeDiscussion" hidden>继续上次工作</button>
-          <button id="openSpecImport">导入已有设计规格</button>
-        </div>
-      </section>
-    </section>
-    <section id="discussionPage" class="stage-view" data-stage="discussion" hidden>
-      <section class="panel">
-        <div class="panel-head"><h2>角色提案与交叉评审</h2></div>
-        <p id="discussionEmpty" class="empty">从项目入口提交一句想法后，可在这里查看各角色的意见。</p>
-        <div id="discussionView" hidden>
-          <p id="discussionStatus" class="discussion-status" aria-live="polite"></p>
-          <button id="retryDiscussion" hidden>继续在线讨论</button>
-          <div id="discussionTranscript"></div>
-          <div class="actions stage-actions"><button id="reviewRequirements" data-workspace="requirements" class="primary" hidden>查看需求基线</button></div>
-        </div>
-      </section>
-    </section>
-    <section id="requirementsPage" class="stage-view" data-stage="requirements" hidden>
-      <section class="panel">
-        <div class="panel-head"><h2>需求与验收条件</h2><span id="requirementsState" class="status" hidden></span></div>
-        <p id="requirementsEmpty" class="empty">多方讨论形成共识后，可在这里确认需求。</p>
-        <div id="requirementsContent" hidden>
-          <div id="requirementsList" class="requirements-list"></div>
-          <div id="decisionNotes" class="discussion-cards"></div>
-          <div id="acceptDiscussion" class="actions" hidden>
-            <label>需求确认人<input id="ideaOperator" value="项目负责人" maxlength="80"></label>
-            <label>澄清答复<input id="clarification" maxlength="400" placeholder="例如，金额按分存储，零金额必须拒绝"></label>
-            <button id="approveDiscussion" class="primary">确认基线并进入设计</button>
-          </div>
-          <div class="actions stage-actions"><button id="viewDesign" data-workspace="design" class="primary" hidden>打开技术设计</button></div>
-          <button id="downloadPrd" hidden>导出需求基线</button>
-        </div>
-      </section>
-    </section>
-    <section id="design" class="stage-view" data-stage="design" hidden>
-      <section class="panel">
-        <div class="panel-head"><h2>接口、字段与验收覆盖</h2></div>
-        <p id="designEmpty" class="empty">请先在需求基线页确认需求，再评审技术设计。</p>
-        <section id="designReview" class="review-feedback" hidden>
-            <div class="panel-head"><h2>技术设计评审</h2><span class="status">待确认</span></div>
-            <div class="actions">
-              <label>API 资源名<input id="designResource" maxlength="32"></label>
-              <label>查询方式<select id="designRead"><option value="list">列表</option><option value="sum">列表与汇总</option><option value="filter">按字段筛选</option></select></label>
-              <label>汇总或筛选字段<input id="designBy" maxlength="32"></label>
-            </div>
-            <div id="designFields"></div>
-            <p id="designRoutes"></p>
-            <p id="designCoverage"></p>
-            <label id="designPartialLabel" class="check" hidden><input id="designPartial" type="checkbox">确认上述需求延期，当前仅交付可执行契约范围</label>
-            <div class="actions"><button id="addDesignField">添加字段</button><label>设计确认人<input id="designOperator" value="项目负责人" maxlength="80"></label><button id="confirmDesign" class="primary">确认 Design Spec</button></div>
-        </section>
-        <div id="confirmedDesign" hidden>
-          <p id="confirmedDesignSummary"></p>
-          <details><summary>查看已确认的 Design Spec</summary><pre id="confirmedDesignSpec"></pre></details>
-          <div id="discussionSpecActions" class="actions stage-actions">
-            <button id="planDiscussion" class="primary">把设计规格交给 PM 编排</button>
-            <button id="downloadDesign">导出 Design Spec</button>
-          </div>
-        </div>
-      </section>
-    </section>
-    <details id="reviseDiscussionPanel" class="panel review-feedback stage-view" hidden>
-      <summary>退回需求重议</summary>
-      <label>修改意见<textarea id="ideaFeedback" rows="2" maxlength="400" placeholder="例如，第一版先做手动录入，暂缓自动同步银行流水"></textarea></label>
-      <button id="reviseDiscussion">退回并发起下一轮</button>
-    </details>
-    <section id="planPage" data-stage="plan" hidden>
-      <div class="project-top">
-        <div><h2 id="projectName">任务依赖与执行计划</h2><p id="planMeta">提交已确认的技术设计，或导入自己的设计规格</p></div>
-        <div class="actions project-actions">
-          <label id="fixtureLabel" hidden><span class="visually-hidden">运行场景</span><select id="fixture"><option value="normal">正常执行</option></select></label>
-          <button id="saveProjectDraft" disabled>保存编排草稿</button>
-          <button id="downloadPlan" disabled>导出编排</button>
-          <button id="freeze" disabled>冻结版本</button>
-          <button id="start" class="primary" disabled>▶　执行工作流</button>
-        </div>
-      </div>
-      <div id="confirmedPlanActions" class="actions stage-actions" hidden>
-        <button id="planFromConfirmed" class="primary">从已确认的规格生成任务图</button>
-      </div>
-      <div class="project-context">
-        <ol class="steps" id="designSteps" aria-label="设计进度">
-          <li>规格</li><li>编排</li><li>冻结</li><li>执行</li>
-        </ol>
-        <span id="projectDraftState" role="status"></span>
-      </div>
-      <details class="panel input-drawer" id="inputDrawer">
-        <summary>高级入口 · 导入 Design Spec 或加载验收案例</summary>
-        <div class="cases" id="cases" aria-label="加载现成验收案例"></div>
-        <div class="input-grid">
-          <div>
-          <details class="brief-import" id="briefImport">
-            <summary>用 AI 整理已有需求</summary>
-            <label>需求原文<textarea id="briefText" rows="4" maxlength="12000" placeholder="粘贴客户需求、作业要求或已有项目说明"></textarea></label>
-            <button id="parseBrief">提取功能与验收条件</button>
-          </details>
-          <label>项目名称<input id="title" placeholder="例如，校园二手物品平台" maxlength="100"></label>
-          <label>功能需求<textarea id="requirements" rows="3" placeholder="每行填写一条需求"></textarea></label>
-          <label id="criteriaLabel" hidden>验收条件（与功能逐行对应）<textarea id="criteria" rows="3" placeholder="留空的行沿用对应需求"></textarea></label>
-          <label>生成资源管理原型（可选）<input id="apiResource" placeholder="例如 books，将生成 /api/books" maxlength="40"></label>
-          <button id="makeSpec">从需求生成规格</button>
-          <details id="architecture" hidden><summary>查看架构草案</summary><pre id="designOutput"></pre></details>
-          </div>
-          <div><label>Design Spec <textarea id="spec" rows="9" spellcheck="false" placeholder="粘贴 Design Spec JSON，或选择案例"></textarea></label>
-          <div class="actions">
-            <label class="upload">导入 JSON<input id="upload" type="file" accept=".json,application/json"></label>
-            <label class="check"><input id="online" type="checkbox">用在线 PM 模型</label>
-            <button id="plan" class="primary">生成 WBS 和任务图</button>
-          </div>
-          </div>
-        </div>
-      </details>
-      <div class="panel studio-frame">
-        <div class="studio-toolbar">
-          <h2>任务依赖图</h2>
-          <div class="actions"><span id="version"></span><button id="autoLayout" disabled>自动排版</button><button id="preview" disabled>校验 / 试运行</button></div>
-        </div>
-        <div class="design-grid">
-          <aside class="node-library" id="nodeLibrary">
-            <h2>节点库</h2>
-            <div id="palette" class="palette"></div>
-            <p id="paletteHint">生成任务计划后可拖入节点。</p>
-          </aside>
-          <div class="canvas-region">
-            <div class="canvas" id="draftGraph"><div class="empty">生成计划后，在这里查看任务依赖。</div></div>
-            <div class="canvas-tools" aria-label="画布缩放" id="canvasTools" hidden>
-              <button id="zoomOut" aria-label="缩小">−</button><output id="zoomLevel">100%</output><button id="zoomIn" aria-label="放大">+</button><button id="fitGraph">适应画布</button>
-            </div>
-          </div>
-          <aside class="inspector">
-          <h2>节点详情</h2>
-          <p id="inspectorEmpty" class="canvas-help">选中一个节点查看角色和依赖。</p>
-          <div id="editor" class="editor" hidden></div>
-          </aside>
-        </div>
-        <div class="studio-foot">拖动卡片移动节点 · 右端口连到左端口添加依赖</div>
-      </div>
-      <div id="planDetails" class="plan-details" hidden>
-        <details class="panel"><summary>工作分解结构（WBS）</summary><div id="wbs"></div></details>
-        <details class="panel"><summary>需求追踪矩阵</summary><div id="trace"></div></details>
-      </div>
-    </section>
-    <section id="execution" hidden>
-      <div id="runEmpty" class="panel empty">从左侧选择历史运行，或在设计页启动一次执行。</div>
-      <div id="runView" hidden>
-        <section class="panel run-head">
-          <div><p class="eyebrow" id="runId"></p><h2 id="runName"></h2><p id="runMeta"></p></div>
-          <div class="actions"><span id="runStatus" class="status"></span><button id="openRunDiscussion" hidden>回到需求讨论</button><button id="copyDraft">复制为改进草稿</button><button id="export">导出证据 JSON</button><button id="viewDelivery" class="primary" hidden>查看源码与交付</button></div>
-          <div id="metrics" class="metrics"></div>
-        </section>
-        <section class="panel controls" id="controls" hidden>
-          <label>操作人<input id="operator" value="答辩操作员" maxlength="80"></label>
-          <label>操作说明<input id="comment" maxlength="500" placeholder="填写审批结论或定位到的失败原因"></label>
-          <div id="runActions" class="actions"></div>
-          <label class="check" id="reworkMode"><input id="reworkOnline" type="checkbox">使用在线 AI 分析返工</label>
-        </section>
-        <section id="defectPanel" class="panel review-feedback" hidden>
-          <div class="panel-head"><h2>REVIEW 缺陷核销台</h2><span class="status" id="defectCount"></span></div>
-          <p>查看复现证据、分项返工和复验结果。核销前请在「操作说明」填写验收结论。</p>
-          <div id="defectList" aria-live="polite"></div>
-          <form id="addDefect">
-            <div class="actions">
-              <label>新增人工缺陷<input id="defectTitle" maxlength="100" required></label>
-              <label>负责人<input id="defectOwner" maxlength="100" required></label>
-              <label>复现证据<input id="defectEvidence" maxlength="500" required></label>
-              <button>登记缺陷</button>
-            </div>
-          </form>
-        </section>
-        <section id="reworkPanel" class="panel review-feedback" hidden>
-          <div class="panel-head"><h2>返工方案</h2><span id="reworkSource" class="status"></span></div>
-          <div id="reworkEvidence"></div>
-          <div class="actions">
-            <label>回退起点<select id="rollbackTarget"></select></label>
-            <label class="check" id="repairFixtureLabel" hidden><input type="checkbox" id="repairFixture">改用正常测试输入</label>
-            <button class="primary" id="confirmRollback">确认回退并重跑</button>
-          </div>
-          <p id="rollbackImpact" aria-live="polite"></p>
-        </section>
-        <div class="run-grid">
-          <section class="panel workflow"><div class="panel-head"><h2>执行图</h2></div><div class="canvas" id="runGraph"></div></section>
-          <section class="panel node-panel"><div class="panel-head"><h2>节点与尝试</h2></div><div id="attempts"></div></section>
-        </div>
-        <div class="segment" aria-label="复盘视图">
-          <button id="timelineTab" class="selected" aria-pressed="true">执行时间线</button><button id="compareTab" aria-pressed="false">运行对照</button>
-        </div>
-        <section class="panel timeline" id="timelinePanel"><div class="panel-head"><h2>事件记录</h2><label><input type="checkbox" id="onlyIssues"> 仅显示异常与人工操作</label></div><div id="events"></div></section>
-        <section class="panel comparison" id="comparisonPanel" hidden>
-          <div class="panel-head"><h2>改动与运行结果对照</h2></div>
-          <div class="actions"><label>选择基线运行<select id="compareBaseline"></select></label><button id="compareRun" disabled>对照当前运行</button></div>
-          <div id="comparisonResults" aria-live="polite"></div>
-        </section>
-      </div>
-    </section>
-    <section id="delivery" hidden>
-      <section class="panel delivery-library">
-        <div class="panel-head"><h2>项目交付记录</h2><button id="refreshDeliveries">刷新</button></div>
-        <div id="deliveryLibrary"></div>
-      </section>
-      <div id="deliveryEmpty" class="panel empty">选择一项交付，查看源码、运行说明与验收记录。</div>
-      <div id="deliveryView" hidden>
-        <section class="panel run-head">
-          <div><p class="eyebrow" id="deliveryId"></p><h2 id="deliveryName"></h2><p id="deliveryState"></p></div>
-          <button id="downloadPackage" class="primary">下载可运行项目 ZIP</button>
-        </section>
-        <div class="delivery-grid">
-          <section class="panel">
-            <div class="panel-head"><h2>交付文件</h2></div>
-            <div id="productFiles" class="product-files"></div>
-          </section>
-          <section class="panel">
-            <div class="panel-head"><h2 id="sourceFilename"></h2><button id="downloadFile">下载当前文件</button></div>
-            <p id="sourceDigest" class="digest"></p>
-            <pre id="sourcePreview" class="source-preview"></pre>
-          </section>
-        </div>
-        <section class="panel timeline">
-          <div class="panel-head"><h2>进程验收结果</h2></div>
-          <div id="productChecks"></div>
-        </section>
-      </div>
-    </section>
-    <section id="models" hidden>
-      <section class="panel model-panel">
-        <div class="panel-head"><h2>模型与 API</h2><button id="reloadModel">刷新配置状态</button></div>
-        <dl class="model-status"><div><dt>后端配置</dt><dd id="modelConfigured">正在读取</dd></div><div><dt>模型</dt><dd id="modelName">—</dd></div></dl>
-        <p>在当前运行的项目根目录创建 <code>.env</code>，填写这三项。已有 V7 配置可以沿用。</p>
-        <pre>LLM_API_KEY=你的 API 密钥
-LLM_BASE_URL=你的服务商接口地址
-LLM_MODEL=模型名</pre>
-        <div class="actions"><button id="downloadEnv">下载 .env 示例</button><button id="checkModel" class="primary" disabled>发起模型连接测试</button></div>
-        <p id="modelResult" role="status"></p>
-      </section>
-    </section>
-  </main>
+  </header><main class="main">
+    <section class="page" data-page="studio" id="studio-page">
+      <div id="studio-root" class="studio-root"></div>
+    </section></main>
+  <script src="mock/data.js"></script>
+  <script src="js/adapter.js"></script>
+  <script src="js/flow.js"></script>
+  <script>
+    (function () {
+      'use strict';
+      var navButtons = document.querySelectorAll('.nav-btn[data-page]');
+      var pages = document.querySelectorAll('.page[data-page]');
+
+      function activate(pageId) {
+        for (var i = 0; i < pages.length; i++) {
+          pages[i].classList.toggle('active', pages[i].getAttribute('data-page') === pageId);
+        }
+        for (var j = 0; j < navButtons.length; j++) {
+          navButtons[j].classList.toggle('active', navButtons[j].getAttribute('data-page') === pageId);
+        }
+      }
+
+      window.P5ActivatePage = activate;
+
+      for (var k = 0; k < navButtons.length; k++) {
+        navButtons[k].addEventListener('click', function () {
+          if (this.classList.contains('disabled')) return;
+          var pageId = this.getAttribute('data-page');
+          activate(pageId);
+        });
+      }
+
+      var gotoButtons = document.querySelectorAll('[data-goto]');
+      for (var g = 0; g < gotoButtons.length; g++) {
+        gotoButtons[g].addEventListener('click', function () {
+          if (this.classList.contains('disabled')) return;
+          var pageId = this.getAttribute('data-goto');
+          activate(pageId);
+        });
+      }
+
+      activate('studio');
+    })();
+
+    </script>
+  <script src="js/intake.js"></script>
+  <script src="js/studio.js"></script>
 </body>
 </html>

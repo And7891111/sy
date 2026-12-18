@@ -29,7 +29,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Protocol
@@ -91,7 +90,7 @@ ROLE_PROFILES: dict[str, RoleProfile] = {
         ),
         temperature=0.0,
         # 整文件 JSON 产出容易超过 2k token 被截断，开发角色单独放宽
-        max_tokens=8192,
+        max_tokens=12288,
         timeout_s=180.0,
     ),
     "quality": RoleProfile(
@@ -466,9 +465,6 @@ class AIClient:
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
-            if (urlsplit(self.config.base_url).hostname == "api.deepseek.com"
-                    and self.config.model in {"deepseek-flash", "deepseek-v4-pro"}):
-                payload["thinking"] = {"type": "disabled"}
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.config.api_key}",
@@ -560,21 +556,41 @@ class AIClient:
         *,
         system: str | None = None,
         timeout_s: float | None = None,
+        format_retries: int = 1,
     ) -> tuple[AIResponse, Mapping[str, Any]]:
-        """要求模型返回 JSON；解析失败按 E04（产物格式非法）处理。"""
-        response = self.call(
-            role,
-            prompt,
-            system=system,
-            timeout_s=timeout_s,
-            json_mode=True,
-        )
-        try:
-            return response, _extract_json(response.content)
-        except ValueError as exc:
-            raise SandboxOutputFormatError(
-                f"{role} 角色返回内容不是合法 JSON：{exc}", {"call_id": response.call_id}
-            ) from exc
+        """要求模型返回 JSON；格式非法按 E04 即时重试一次后仍失败才抛出。
+
+        E04 在本项目契约里属于可重试错误。低温长 JSON 偶发在中间字符断裂，
+        重新请求同一 prompt 通常即可恢复；把重试放在客户端，所有调用方一致受益。
+        """
+        last_exc: Exception | None = None
+        last_call_id = ""
+        for _ in range(max(0, int(format_retries)) + 1):
+            try:
+                response = self.call(
+                    role,
+                    prompt,
+                    system=system,
+                    timeout_s=timeout_s,
+                    json_mode=True,
+                )
+                last_call_id = response.call_id
+                return response, _extract_json(response.content)
+            except SandboxOutputFormatError as exc:
+                # 格式错误与输出截断都属 E04，可重试；其它错误直接抛出。
+                if exc.details.get("finish_reason") == "length":
+                    last_exc = exc
+                    continue
+                raise
+            except ValueError as exc:
+                last_exc = exc
+        assert last_exc is not None
+        if isinstance(last_exc, SandboxOutputFormatError):
+            raise last_exc
+        raise SandboxOutputFormatError(
+            f"{role} 角色返回内容不是合法 JSON：{last_exc}",
+            {"call_id": last_call_id},
+        ) from last_exc
 
     def record_offline_call(
         self,

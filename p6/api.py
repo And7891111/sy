@@ -10,30 +10,61 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import subprocess
+import sys
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from errno import EADDRINUSE
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from orchestrator.core.errors import OrchestratorError
-from orchestrator.core.task_graph import TaskGraph, TaskNode, TaskStatus
-from orchestrator.sandbox.ai_client import AIClient, AIConfig
-from orchestrator.sandbox.exceptions import SandboxError
 
-from .final_cases import CASES, spec_for
-from .final_workflow import FinalWorkflow, append_task, build_spec, plan_for, preview
+from .delivery_builder import build_deliverable, read_deliverable, list_versions, rollback_deliverable
+from .delivery_runner import start as start_deliverable
+from .delivery_runner import status as deliverable_status
+from .delivery_runner import stop as stop_deliverable
 from .idea_discussion import IdeaDiscussions
+from .final_cases import CASES, spec_for
+from .final_workflow import build_spec as final_build_spec, preview as final_preview
+from .final_workflow import generate_spec_from_brief as final_generate_spec
 from .ingest import ingest_demo
+from .intake_parser import configuration as intake_configuration
+from .intake_parser import parse_brief
 from .store import P6Store
 from .studio_reviews import StudioReviews
-from .intake_parser import parse_brief
-from .workflow_trials import WorkflowTrials
+from .workflow_trials import WorkflowTrials, render_trial_log
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_ROOT = PROJECT_ROOT / "frontend"
+DELIVERABLES_ROOT = PROJECT_ROOT / "artifacts" / "deliverables"
+
+
+def _list_deliveries() -> list[dict[str, Any]]:
+    """已跑通并产出前后端代码的试运行，按 manifest.json 汇总。"""
+    if not DELIVERABLES_ROOT.is_dir():
+        return []
+    items: list[dict[str, Any]] = []
+    for manifest in sorted(DELIVERABLES_ROOT.glob("*/manifest.json")):
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        folder = manifest.parent
+        items.append({
+            "trial_id": data.get("trial_id") or folder.name,
+            "project": data.get("project") or folder.name,
+            "mode": data.get("mode"),
+            "files": data.get("files") or [],
+            "run": data.get("run"),
+            "url": data.get("url"),
+            "port": data.get("port"),
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(manifest.stat().st_mtime)),
+        })
+    return items
+
 DEFAULT_PORT = 3000
 
 
@@ -62,7 +93,6 @@ def _event_dict(event: Any) -> dict[str, Any]:
 def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
     studio_reviews = StudioReviews(store.db_path)
     workflow_trials = WorkflowTrials(store.db_path)
-    final = FinalWorkflow(workflow_trials)
     discussions = IdeaDiscussions(workflow_trials)
     class P6Handler(BaseHTTPRequestHandler):
         server_version = "P6Skeleton/0.1"
@@ -107,8 +137,6 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
 
         def _body_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0") or 0)
-            if not 0 <= length <= 2_000_000:
-                raise ValueError("请求体过大")
             raw = self.rfile.read(length) if length else b"{}"
             try:
                 value = json.loads(raw.decode("utf-8"))
@@ -119,28 +147,24 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
             return value
 
         def _serve_static(self, path: str) -> None:
-            relative = unquote(path).lstrip("/") or "workbench.html"
-            if relative == "index.html":
-                relative = "workbench.html"
+            relative = unquote(path).lstrip("/") or "index.html"
             candidate = (FRONTEND_ROOT / relative).resolve()
             root = FRONTEND_ROOT.resolve()
             if root not in candidate.parents and candidate != root:
                 self._send_error(403, "禁止访问前端目录之外的文件")
                 return
             if not candidate.is_file():
+                candidate = FRONTEND_ROOT / "index.html"
+            if not candidate.is_file():
                 self._send_error(404, "前端文件不存在")
                 return
             content = candidate.read_bytes()
             mime, _ = mimetypes.guess_type(str(candidate))
-            if candidate.suffix.lower() in {".js", ".mjs"}:
-                mime = "text/javascript; charset=utf-8"
             self.send_response(200)
             self.send_header(
                 "Content-Type", mime or "application/octet-stream; charset=utf-8"
             )
             self.send_header("Content-Length", str(len(content)))
-            if candidate.suffix.lower() in {".html", ".css", ".js", ".mjs"}:
-                self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             self.wfile.write(content)
 
@@ -185,52 +209,6 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
                 "decisions": decisions,
             }
 
-        def _trace_matrix(self, run_id: str) -> list[dict[str, Any]]:
-            decisions = self._quality(run_id)["decisions"]
-            return [
-                {
-                    "node_id": item["node_id"],
-                    "attempt_no": item["attempt_no"],
-                    "reference": item["reference"],
-                    "decision": decisions.get(item["node_id"], ""),
-                }
-                for item in store.list_artifacts(run_id)
-            ]
-
-        def _error_snapshot(self, run_id: str) -> list[dict[str, Any]]:
-            keywords = ("FAILED", "REWORK", "CANCELLED", "RETRY", "MANUAL")
-            return [
-                _event_dict(event)
-                for event in store.list_events(run_id)
-                if any(word in event.event_type.value for word in keywords)
-                or (event.operation_result or "").upper() in {"FAILED", "REJECTED"}
-            ]
-
-        def _mermaid(self, run_id: str) -> str:
-            snapshot = store.get_snapshot(run_id) or {}
-            graph_data = snapshot.get("graph")
-            if not graph_data:
-                return ""
-            tasks = tuple(
-                TaskNode(
-                    task_id=item["task_id"],
-                    title=item.get("title", ""),
-                    role=item.get("role", ""),
-                    status=TaskStatus(item.get("status", "PLANNED")),
-                    dependencies=tuple(item.get("dependencies", ())),
-                    priority=int(item.get("priority", 100)),
-                    deliverable=item.get("deliverable", ""),
-                    skip_condition=item.get("skip_condition", ""),
-                )
-                for item in graph_data.get("tasks", [])
-            )
-            graph = TaskGraph(
-                graph_id=graph_data.get("graph_id", ""),
-                version=graph_data.get("version", ""),
-                tasks=tasks,
-            )
-            return graph.to_mermaid()
-
         # --- routes --------------------------------------------------------
 
         def do_GET(self) -> None:  # noqa: N802
@@ -255,6 +233,7 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
                 self._send_error(401, "Missing or invalid P6 token")
                 return
 
+            # --- Agent 讨论生成规格（从 Submission 移植） ---
             if path == "/api/final/cases":
                 self._send_json(200, {"cases": [{"id": key, "name": item[0], "spec": spec_for(key)}
                                                 for key, item in CASES.items()]})
@@ -275,48 +254,118 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
             if path == "/api/final/discussions":
                 self._send_json(200, {"projects": discussions.list_projects()})
                 return
-            if path == "/api/final/runs":
-                self._send_json(200, {"runs": final.list()})
+
+            if path == "/api/deliveries":
+                self._send_json(200, {"deliveries": _list_deliveries()})
                 return
-            if path == "/api/final/compare":
-                try:
-                    comparison = final.compare(query.get("baseline", [""])[0], query.get("candidate", [""])[0])
-                    self._send_json(200, comparison)
-                except KeyError:
-                    self._send_error(404, "运行不存在")
-                except ValueError as exc:
-                    self._send_error(422, str(exc))
-                return
-            if path.startswith("/api/final/runs/") and path.endswith("/delivery"):
-                run_id = path.split("/")[-2]
-                try:
-                    payload = final.delivery(run_id)
-                except KeyError:
-                    self._send_error(404, "运行不存在")
+            if path.startswith("/api/deliveries/") and path.endswith("/open-folder"):
+                trial_id = unquote(path[len("/api/deliveries/"):-len("/open-folder")])
+                root = (DELIVERABLES_ROOT / trial_id).resolve()
+                if not root.is_dir() or DELIVERABLES_ROOT.resolve() not in root.parents:
+                    self._send_error(404, "交付目录不存在")
                     return
-                except ValueError as exc:
-                    self._send_error(409, str(exc))
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", "application/zip")
-                self.send_header("Content-Disposition", 'attachment; filename="taskflow-delivery.zip"')
-                self.send_header("Content-Length", str(len(payload)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(payload)
-                return
-            if path.startswith("/api/final/runs/"):
                 try:
-                    self._send_json(200, final.get(path.rsplit("/", 1)[-1]))
-                except KeyError:
-                    self._send_error(404, "运行不存在")
+                    if sys.platform == "win32":
+                        os.startfile(str(root))  # type: ignore[attr-defined]
+                    elif sys.platform == "darwin":
+                        subprocess.Popen(["open", str(root)])
+                    else:
+                        subprocess.Popen(["xdg-open", str(root)])
+                except Exception as exc:
+                    self._send_error(500, f"打开文件夹失败：{exc}")
+                    return
+                self._send_json(200, {"ok": True, "path": str(root)})
                 return
 
+            if path == "/api/specs/confirm":
+                self._send_json(200, {"ok": True, "specs": store.list_specs()})
+                return
+            if path.startswith("/api/specs/"):
+                spec_id = unquote(path[len("/api/specs/") :])
+                spec = store.get_spec(spec_id)
+                if spec is None:
+                    self._send_error(404, "规格确认记录不存在")
+                    return
+                self._send_json(200, {"ok": True, "spec": spec})
+                return
+
+            if path == "/api/studio/intake/config":
+                self._send_json(200, {"ok": True, **intake_configuration()})
+                return
             if path == "/api/studio/workflow-versions":
                 self._send_json(200, {"ok": True, "versions": workflow_trials.versions()})
                 return
             if path == "/api/studio/workflow-trials":
                 self._send_json(200, {"ok": True, "trials": workflow_trials.trials()})
+                return
+            if path.startswith("/api/studio/workflow-trials/") and path.endswith("/deliverable/versions"):
+                trial_id = path.split("/")[-3]
+                try:
+                    workflow_trials.get(trial_id)
+                except ValueError as exc:
+                    self._send_error(404, str(exc))
+                    return
+                self._send_json(200, {"ok": True, "versions": list_versions(trial_id)})
+                return
+            if path.startswith("/api/studio/workflow-trials/") and path.endswith("/deliverable"):
+                trial_id = path.split("/")[-2]
+                try:
+                    workflow_trials.get(trial_id)
+                except ValueError as exc:
+                    self._send_error(404, str(exc))
+                    return
+                delivery = read_deliverable(trial_id)
+                if delivery is None:
+                    self._send_error(404, "尚未生成交付物")
+                    return
+                self._send_json(200, {"ok": True, "deliverable": delivery})
+                return
+            if path.startswith("/api/studio/workflow-trials/") and path.endswith("/deliverable/run"):
+                trial_id = path.split("/")[-3]
+                try:
+                    self._send_json(200, deliverable_status(trial_id))
+                except ValueError as exc:
+                    self._send_error(404, str(exc))
+                return
+            if path.startswith("/api/studio/workflow-trials/") and "/artifacts/" in path:
+                trial_id, task_id = path.split("/artifacts/", 1)
+                trial_id = trial_id.rsplit("/", 1)[-1]
+                try:
+                    record = workflow_trials.get(trial_id)
+                except ValueError as exc:
+                    self._send_error(404, str(exc))
+                    return
+                node = record["nodes"].get(task_id, {})
+                implementation = node.get("implementation")
+                if not implementation:
+                    self._send_error(404, "该节点没有生成产物")
+                    return
+                from pathlib import Path
+
+                root = (PROJECT_ROOT / implementation["workspace"]).resolve()
+                files = []
+                for item in implementation["files"]:
+                    candidate = (root / item["path"]).resolve()
+                    if root not in candidate.parents or not candidate.is_file():
+                        continue
+                    files.append({
+                        "path": item["path"],
+                        "rationale": item.get("rationale", ""),
+                        "content": candidate.read_text(encoding="utf-8"),
+                    })
+                self._send_json(200, {"ok": True, "files": files,
+                                      "notes": implementation.get("notes", ""),
+                                      "mode": implementation.get("mode", "")})
+                return
+            if path.startswith("/api/studio/workflow-trials/") and path.endswith("/log"):
+                trial_id = path[len("/api/studio/workflow-trials/"):-len("/log")]
+                try:
+                    record = workflow_trials.get(trial_id)
+                except ValueError as exc:
+                    self._send_error(404, str(exc))
+                    return
+                self._send_json(200, {"ok": True, "trial_id": trial_id,
+                                      "log": render_trial_log(record)})
                 return
             if path.startswith("/api/studio/workflow-trials/"):
                 try:
@@ -331,6 +380,10 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
                 return
             if path == "/api/studio/reviews":
                 self._send_json(200, {"ok": True, "reviews": studio_reviews.list()})
+                return
+            if path == "/api/studio/reviews/convergence":
+                project = (query.get("project_name") or [""])[0]
+                self._send_json(200, {"ok": True, **studio_reviews.convergence(project)})
                 return
             if path.startswith("/api/studio/reviews/"):
                 try:
@@ -387,27 +440,6 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
-            if path == "/api/events":
-                if not run_id:
-                    self._send_error(404, "尚无运行记录")
-                    return
-                if query.get("stream", ["0"])[0] == "1" or "text/event-stream" in self.headers.get(
-                    "Accept", ""
-                ):
-                    since = int(query.get("since", ["0"])[0] or 0)
-                    self._stream_events(run_id, since)
-                    return
-                since = int(query.get("since", ["0"])[0] or 0)
-                self._send_json(
-                    200,
-                    {
-                        "ok": True,
-                        "run_id": run_id,
-                        "events": [_event_dict(e) for e in store.list_events(run_id, since)],
-                    },
-                )
-                return
-
             if path == "/api/task-graph":
                 snapshot = store.get_snapshot(run_id or "") or {}
                 self._send_json(
@@ -421,58 +453,9 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
-            if path == "/api/run-record":
-                run = store.get_run(run_id or "") if run_id else None
-                self._send_json(200, {"ok": True, "run": run})
-                return
-
             if path == "/api/node-records":
                 nodes = store.list_node_runs(run_id or "") if run_id else ()
                 self._send_json(200, {"ok": True, "nodes": list(nodes)})
-                return
-
-            if path == "/api/mermaid-source":
-                source = self._mermaid(run_id or "")
-                self._send_json(
-                    200, {"ok": True, "run_id": run_id, "source": source}
-                )
-                return
-
-            if path == "/api/quality-result":
-                self._send_json(200, {"ok": True, **self._quality(run_id or "")})
-                return
-
-            if path == "/api/quality-trace-matrix":
-                self._send_json(
-                    200,
-                    {
-                        "ok": True,
-                        "run_id": run_id,
-                        "matrix": self._trace_matrix(run_id or ""),
-                    },
-                )
-                return
-
-            if path == "/api/error-snapshot":
-                self._send_json(
-                    200,
-                    {
-                        "ok": True,
-                        "run_id": run_id,
-                        "events": self._error_snapshot(run_id or ""),
-                    },
-                )
-                return
-
-            if path == "/api/artifacts":
-                self._send_json(
-                    200,
-                    {
-                        "ok": True,
-                        "run_id": run_id,
-                        "artifacts": store.list_artifacts(run_id or ""),
-                    },
-                )
                 return
 
             if path == "/api/evidence/search":
@@ -480,18 +463,6 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
                 self._send_json(
                     200,
                     {"ok": True, "query": term, "results": store.search_evidence(term)},
-                )
-                return
-
-            if path == "/api/doctor":
-                self._send_json(
-                    200,
-                    {
-                        "ok": True,
-                        "db": str(store.db_path),
-                        "counts": store.counts(),
-                        "frontend": str(FRONTEND_ROOT),
-                    },
                 )
                 return
 
@@ -520,90 +491,58 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
                 self._send_error(400, str(exc))
                 return
 
-            if path.startswith("/api/final/"):
-                origin = self.headers.get("Origin")
-                if origin and urlparse(origin).netloc != self.headers.get("Host"):
-                    self._send_error(403, "Cross-origin request denied")
-                    return
-                if not self.headers.get("Content-Type", "").startswith("application/json"):
-                    self._send_error(415, "JSON required")
-                    return
+            # --- Agent 讨论生成规格 POST（从 Submission 移植） ---
+            if path == "/api/final/discussions":
+                self._send_json(202, discussions.start(body))
+                return
+            if path == "/api/final/intake":
+                self._send_json(200, final_build_spec(body))
+                return
+            if path == "/api/specs/generate":
                 try:
-                    routes = {
-                        "/api/final/discussions": lambda: discussions.start(body),
-                        "/api/final/intake": lambda: build_spec(body),
-                        "/api/final/intake/parse": lambda: parse_brief(body.get("text")),
-                        "/api/final/plan": lambda: plan_for(body),
-                        "/api/final/preview": lambda: preview(body.get("graph")),
-                        "/api/final/tasks": lambda: append_task(body),
-                        "/api/final/freeze": lambda: final.freeze(body.get("graph")),
-                        "/api/final/runs": lambda: final.create(body.get("version_id"), body.get("fixture", "normal")),
-                    }
-                    if path in routes:
-                        status = 202 if path == "/api/final/discussions" else 201 if path == "/api/final/runs" else 200
-                        self._send_json(status, routes[path]())
-                    elif path == "/api/final/model-check":
-                        config = AIConfig.from_env()
-                        if not config.api_key:
-                            raise ValueError("后端尚未配置 LLM_API_KEY")
-                        if (urlparse(config.base_url).hostname == "api.deepseek.com"
-                                and config.model in {"deepseek-chat", "deepseek-reasoner"}):
-                            raise ValueError("当前 DeepSeek 模型名已停用。请将 .env 的 LLM_MODEL 改为 deepseek-flash。")
-                        try:
-                            _, result = AIClient(config=config).call_json(
-                                "pm", "只返回 JSON 对象 {\"ok\": true}。", timeout_s=15,
-                            )
-                        except SandboxError as exc:
-                            status = exc.details.get("status_code")
-                            hints = {400: "请求格式不受 API 支持", 401: "服务商拒绝了 API 密钥",
-                                     402: "账户余额或调用额度不足", 403: "服务商拒绝访问",
-                                     404: "模型或接口地址不存在", 422: "模型或请求参数不可用",
-                                     429: "请求达到服务商限流"}
-                            if type(status) is int:
-                                message = f"服务商返回 HTTP {status}。{hints.get(status, '请检查服务商状态或接口配置')}。"
-                            elif exc.code == "AGENT_TIMEOUT":
-                                message = "未收到服务商 HTTP 响应，请检查本机网络、代理或请求超时。"
-                            else:
-                                message = "模型响应格式无法解析，请核对 OpenAI 兼容地址和模型名。"
-                            self._send_error(502, message)
-                            return
-                        if result.get("ok") is not True:
-                            self._send_error(502, "模型可以响应，但返回格式未通过检查。")
-                            return
-                        self._send_json(200, {"ok": True, "model": config.model})
-                    elif path.startswith("/api/final/discussions/") and path.endswith("/approve"):
-                        self._send_json(200, discussions.approve(path.split("/")[-2], body))
-                    elif path.startswith("/api/final/discussions/") and path.endswith("/revise"):
-                        self._send_json(202, discussions.revise(path.split("/")[-2], body))
-                    elif path.startswith("/api/final/discussions/") and path.endswith("/retry"):
-                        self._send_json(202, discussions.retry(path.split("/")[-2]))
-                    elif path.startswith("/api/final/discussions/") and path.endswith("/confirm-design"):
-                        self._send_json(200, discussions.confirm_design(path.split("/")[-2], body))
-                    elif path.startswith("/api/final/discussions/") and path.endswith("/draft"):
-                        graph = body.get("graph")
-                        if not isinstance(graph, dict):
-                            raise ValueError("缺少任务图")
-                        checked = preview(graph)
-                        self._send_json(200, discussions.save_draft(path.split("/")[-2], graph, checked,
-                                                                    body.get("revision")))
-                    elif path.startswith("/api/final/runs/") and path.endswith("/action"):
-                        self._send_json(200, final.action(path.split("/")[-2], body))
-                    elif path.startswith("/api/final/runs/") and path.endswith("/rework"):
-                        self._send_json(200, final.rework(path.split("/")[-2], body))
-                    elif path.startswith("/api/final/runs/") and path.endswith("/rollback"):
-                        self._send_json(200, final.rollback(path.split("/")[-2], body))
-                    elif path.startswith("/api/final/runs/") and path.endswith("/review-issue"):
-                        self._send_json(200, final.review_issue(path.split("/")[-2], body))
-                    else:
-                        self._send_error(404, "未知工作台接口")
-                except KeyError:
-                    self._send_error(404, "记录不存在")
+                    generated = final_generate_spec(body.get("brief"))
                 except ValueError as exc:
                     self._send_error(422, str(exc))
-                except OrchestratorError as exc:
-                    self._send_json(exc.http_status, {"error": str(exc), "code": exc.code, "details": exc.details})
-                except SandboxError as exc:
-                    self._send_json(502, {"error": "模型未能完成本次请求，请检查模型连接后重试", "code": exc.code})
+                    return
+                self._send_json(200, {"ok": True, **generated})
+                return
+            if path == "/api/final/intake/parse":
+                self._send_json(200, parse_brief(body.get("text")))
+                return
+            if path.startswith("/api/final/discussions/") and path.endswith("/approve"):
+                self._send_json(200, discussions.approve(path.split("/")[-2], body))
+                return
+            if path.startswith("/api/final/discussions/") and path.endswith("/revise"):
+                self._send_json(202, discussions.revise(path.split("/")[-2], body))
+                return
+            if path.startswith("/api/final/discussions/") and path.endswith("/retry"):
+                self._send_json(202, discussions.retry(path.split("/")[-2]))
+                return
+            if path.startswith("/api/final/discussions/") and path.endswith("/confirm-design"):
+                self._send_json(200, discussions.confirm_design(path.split("/")[-2], body))
+                return
+            if path.startswith("/api/final/discussions/") and path.endswith("/draft"):
+                graph = body.get("graph")
+                if not isinstance(graph, dict):
+                    raise ValueError("缺少任务图")
+                checked = final_preview(graph)
+                self._send_json(200, discussions.save_draft(path.split("/")[-2], graph, checked, body.get("revision")))
+                return
+
+            if path == "/api/specs/confirm":
+                spec_id = str(body.get("spec_id") or "").strip()
+                if not spec_id:
+                    self._send_error(422, "spec_id 必填")
+                    return
+                record = store.confirm_spec(
+                    spec_id=spec_id,
+                    task_id=body.get("task_id"),
+                    title=str(body.get("title") or ""),
+                    confirmed_at=body.get("confirmed_at"),
+                    stages=body.get("stages"),
+                    requirement_baseline=body.get("requirement_baseline"),
+                )
+                self._send_json(200, {"ok": True, **record})
                 return
 
             if path.startswith("/api/studio/"):
@@ -615,6 +554,12 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
                     self._send_error(415, "JSON required")
                     return
                 try:
+                    if path == "/api/studio/intake/parse":
+                        try:
+                            self._send_json(200, parse_brief(body.get("text")))
+                        except ValueError as exc:
+                            self._send_error(422, str(exc))
+                        return
                     if path == "/api/studio/workflow-versions":
                         record = workflow_trials.freeze(body.get("graph"))
                         self._send_json(200, {"ok": True, "version": record})
@@ -622,6 +567,74 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
                     if path == "/api/studio/workflow-trials":
                         record = workflow_trials.create_trial(body.get("version_id"), body.get("fixture", "healthy"))
                         self._send_json(201, {"ok": True, "trial": record})
+                        return
+                    if path.startswith("/api/studio/workflow-trials/") and path.endswith(
+                            ("/deliverable/run", "/deliverable/stop")):
+                        trial_id = path.split("/")[-3]
+                        if os.environ.get("P6_DEV_AGENT", "").strip() != "1":
+                            self._send_error(422, "请设置 P6_DEV_AGENT=1 后重启后端，再运行交付物")
+                            return
+                        action = path.rsplit("/", 1)[-1]
+                        try:
+                            if action == "run":
+                                self._send_json(200, start_deliverable(trial_id))
+                            else:
+                                self._send_json(200, stop_deliverable(trial_id))
+                        except ValueError as exc:
+                            self._send_error(404, str(exc))
+                        except Exception as exc:  # pragma: no cover - process failure path
+                            self._send_error(500, f"运行交付物失败：{exc}")
+                        return
+                    if path.startswith("/api/studio/workflow-trials/") and path.endswith(
+                            ("/deliverable/regenerate", "/deliverable/rollback")):
+                        trial_id = path.split("/")[-3]
+                        if os.environ.get("P6_DEV_AGENT", "").strip() != "1":
+                            self._send_error(422, "请设置 P6_DEV_AGENT=1 后重启后端，再调整交付物")
+                            return
+                        action = path.rsplit("/", 1)[-1]
+                        try:
+                            if action == "rollback":
+                                version = str(body.get("version") or "")
+                                rollback_deliverable(trial_id, version)
+                            else:
+                                feedback = str(body.get("feedback") or "").strip()
+                                if not feedback:
+                                    self._send_error(422, "请填写修改意见")
+                                    return
+                                record = workflow_trials.get(trial_id)
+                                if record.get("status") != "COMPLETED":
+                                    self._send_error(422, "仅已完成的试运行可以重新生成")
+                                    return
+                                build_deliverable(record, feedback=feedback)
+                        except ValueError as exc:
+                            self._send_error(422, str(exc))
+                            return
+                        except Exception as exc:  # pragma: no cover
+                            self._send_error(500, f"调整交付物失败：{exc}")
+                            return
+                        delivery = read_deliverable(trial_id) or {"ok": True, "trial_id": trial_id}
+                        self._send_json(200, {"ok": True, "deliverable": delivery,
+                                              "versions": list_versions(trial_id)})
+                        return
+                    if path.startswith("/api/studio/workflow-trials/") and path.endswith("/deliverable"):
+                        trial_id = path.split("/")[-2]
+                        if os.environ.get("P6_DEV_AGENT", "").strip() != "1":
+                            self._send_error(422, "请设置 P6_DEV_AGENT=1 后重启后端，再生成交付物")
+                            return
+                        record = workflow_trials.get(trial_id)
+                        if record.get("status") != "COMPLETED":
+                            self._send_error(422, "仅已完成的试运行可以生成交付物")
+                            return
+                        try:
+                            build_deliverable(record)
+                        except ValueError as exc:
+                            self._send_error(422, str(exc))
+                            return
+                        except Exception as exc:  # pragma: no cover - model/backend failure path
+                            self._send_error(500, f"生成交付物失败：{exc}")
+                            return
+                        delivery = read_deliverable(trial_id) or {"ok": True, "trial_id": trial_id}
+                        self._send_json(200, {"ok": True, "deliverable": delivery})
                         return
                     if path.startswith("/api/studio/workflow-trials/") and path.endswith("/node-review"):
                         trial_id = path.split("/")[-2]
@@ -635,6 +648,10 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
                         self._send_json(200, {"ok": True, "trial": record})
                         return
                     if path == "/api/studio/review":
+                        spec_id = str(body.get("spec_id") or "").strip()
+                        if spec_id and store.get_spec(spec_id) is None:
+                            self._send_error(409, "请先完成规格确认，再进入真实模型评审")
+                            return
                         self._send_json(200, {"ok": True, "review": studio_reviews.review(body)})
                         return
                     if path.startswith("/api/studio/reviews/") and path.endswith("/decision"):
@@ -647,49 +664,6 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
                     return
                 self._send_error(404, "Unknown studio route")
                 return
-            if path == "/api/runs/ingest":
-                try:
-                    summary = ingest_demo(store)
-                except Exception as exc:  # pragma: no cover - demo failure path
-                    self._send_error(500, f"摄入 demo 失败：{exc}")
-                    return
-                self._send_json(200, {"ok": True, "summary": summary})
-                return
-
-            if path == "/api/interventions":
-                intervention_id = str(body.get("intervention_id") or "")
-                run_id = str(body.get("run_id") or "")
-                if not intervention_id or not run_id:
-                    self._send_error(422, "intervention_id 与 run_id 必填")
-                    return
-                store.record_intervention(
-                    intervention_id=intervention_id,
-                    run_id=run_id,
-                    task_id=body.get("task_id"),
-                    kind=str(body.get("kind") or "approval"),
-                    status=str(body.get("status") or "open"),
-                    operator=body.get("operator"),
-                    decision=body.get("decision"),
-                    comment=body.get("comment"),
-                )
-                self._send_json(200, {"ok": True, "intervention_id": intervention_id})
-                return
-
-            if path == "/api/evidence":
-                run_id = str(body.get("run_id") or "")
-                reference = str(body.get("reference") or "")
-                if not run_id or not reference:
-                    self._send_error(422, "run_id 与 reference 必填")
-                    return
-                evidence_id = store.add_evidence(
-                    run_id=run_id,
-                    evidence_type=str(body.get("evidence_type") or "manual"),
-                    reference=reference,
-                    summary=str(body.get("summary") or ""),
-                )
-                self._send_json(200, {"ok": True, "id": evidence_id})
-                return
-
             self._send_error(404, "未知 API 路径")
 
     return P6Handler
@@ -701,20 +675,16 @@ def serve(
     host: str = "127.0.0.1",
     port: int = DEFAULT_PORT,
     open_browser: bool = False,
-    portable: bool = False,
 ) -> None:
+    if not store.list_runs():
+        ingest_demo(store)
     handler = make_handler(store)
-    try:
-        server = ThreadingHTTPServer((host, port), handler)
-    except OSError as exc:
-        if not portable or (exc.errno != EADDRINUSE and getattr(exc, "winerror", None) != 10048):
-            raise
-        server = ThreadingHTTPServer((host, 0), handler)
-    url = f"http://{host}:{server.server_port}/"
+    server = ThreadingHTTPServer((host, port), handler)
+    url = f"http://{host}:{port}/"
     token = os.environ.get("P6_API_TOKEN", "").strip()
     if token:
         url += f"?token={token}"
-    print(f"Taskflow workbench listening on {url}", flush=True)
+    print(f"P6 skeleton listening on {url}")
     if open_browser:
         webbrowser.open(url)
     try:

@@ -48,9 +48,7 @@ def configuration() -> dict[str, Any]:
 
 def parse_brief(text: str, client_factory=AIClient) -> dict[str, Any]:
     """把自然语言文本转成前端 intake.raw 结构。"""
-    if not isinstance(text, str):
-        raise ValueError("请输入需求原文")
-    source = text.strip()
+    source = str(text or "").strip()
     if len(source) < 10:
         raise ValueError("需求内容太短，请粘贴更完整的描述（至少 10 个字）")
     if len(source) > 20000:

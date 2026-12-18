@@ -96,12 +96,75 @@ def _consensus_fields(outcome):
         isinstance(item, dict) for item in requirements
     ):
         raise DiscussionFormatError("requirements 须包含 2–6 条需求，每条提供 title 和 acceptance")
+    def _req(item):
+        row = {"title": _text(item.get("title"), "需求名称"),
+               "acceptance": _text(item.get("acceptance"), "验收条件")}
+        rid = str(item.get("requirement_id") or "").strip()
+        aid = str(item.get("acceptance_id") or "").strip()
+        if rid:
+            row["requirement_id"] = rid[:40]
+        if aid:
+            row["acceptance_id"] = aid[:40]
+        return row
     return {"title": _text(outcome.get("title"), "项目标题", 160)[:100],
-            "requirements": [{"title": _text(item.get("title"), "需求名称"),
-                              "acceptance": _text(item.get("acceptance"), "验收条件")}
-                             for item in requirements],
+            "requirements": [_req(item) for item in requirements],
             "decisions": _items(outcome.get("decisions"), 1, 8, "取舍结论"),
             "open_questions": _items(outcome.get("open_questions"), 0, 8, "待澄清问题")}
+
+
+def _apply_feedback(requirements, feedback):
+    """按用户意见对上一轮需求做确定性改写；返回 (新需求, 处理说明)。
+
+    支持“删除/去掉/移除/不要 X”“第 N 条/REQ-00N 删除”“增加/补充 X”等常见意图；
+    本地规则模式据此改写，在线模式再交给模型精修。始终至少保留 1 条需求。
+    """
+    import re
+    rows = [dict(row) for row in requirements]
+    notes = []
+    text = (feedback or "").strip()
+    if not text:
+        return rows, notes
+    removal_verbs = ("删除", "去掉", "移除", "不要", "剔除", "删掉", "砍掉")
+    has_removal = any(v in text for v in removal_verbs)
+    if has_removal:
+        drop_idx = set()
+        for m in re.finditer(r"REQ-?0*(\d+)", text, re.I):
+            drop_idx.add(int(m.group(1)) - 1)
+        cn = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6}
+        for m in re.finditer(r"第\s*([0-9一二三四五六]+)\s*条", text):
+            token = m.group(1)
+            n = int(token) if token.isdigit() else cn.get(token)
+            if n:
+                drop_idx.add(n - 1)
+        for keyword in re.split(r"[，,。；;、\s]+", text):
+            keyword = keyword.strip()
+            for verb in removal_verbs:
+                keyword = keyword.replace(verb, "")
+            keyword = keyword.strip("：: 的这条该")
+            if len(keyword) < 2:
+                continue
+            for i, row in enumerate(rows):
+                if keyword in str(row.get("title") or ""):
+                    drop_idx.add(i)
+        kept = [row for i, row in enumerate(rows) if i not in drop_idx]
+        if kept:
+            dropped = [rows[i]["title"] for i in sorted(drop_idx) if i < len(rows)]
+            notes.append("按意见移除：" + "、".join(dropped))
+            rows = kept
+    add_match = re.search(r"(?:增加|补充|新增|再加)[：:]?\s*([\u4e00-\u9fa5A-Za-z0-9]{2,20})", text)
+    if add_match:
+        title = add_match.group(1)
+        used = [int(re.search(r"(\d+)", r.get("requirement_id", "")).group(1))
+                for r in rows if re.search(r"(\d+)", r.get("requirement_id", ""))]
+        next_no = max(used, default=0) + 1
+        rows.append({"requirement_id": f"REQ-{next_no:03d}",
+                     "acceptance_id": f"AC-{next_no:03d}",
+                     "title": title,
+                     "acceptance": f"{title}完成后可观察到明确结果，并有可复现的验收证据。"})
+        notes.append("按意见新增：" + title)
+    if not notes:
+        notes.append("已收到意见，需求范围保持不变；意见已交各角色复核。")
+    return rows, notes
 
 
 def _offline_features(idea):
@@ -215,7 +278,20 @@ class IdeaDiscussions:
             self._write(db, record)
 
     def start(self, body, previous=None):
-        idea = _text(body.get("idea"), "项目想法", 160)
+        brief = body.get("brief")
+        if brief is not None:
+            if not isinstance(brief, dict):
+                raise ValueError("brief 必须是 JSON 对象")
+            rows = brief.get("requirements")
+            if not isinstance(rows, list) or not 1 <= len(rows) <= 12:
+                raise ValueError("brief 需要 1–12 条需求")
+            for row in rows:
+                if not isinstance(row, dict) or not str(row.get("title") or "").strip() or not str(row.get("acceptance_criteria") or "").strip():
+                    raise ValueError("brief 的需求缺少标题或验收条件")
+        idea_text = body.get("idea") or ""
+        if not str(idea_text).strip() and isinstance(brief, dict):
+            idea_text = str(brief.get("project_name") or "") + "：" + str(brief.get("goal") or "")
+        idea = _text(idea_text, "项目想法", 160)
         mode = body.get("mode", "local")
         if mode not in ("local", "model"):
             raise ValueError("未知讨论模式")
@@ -228,6 +304,8 @@ class IdeaDiscussions:
         record = {"id": "IDEA-" + uuid4().hex[:16], "idea": idea, "mode": mode,
                   "status": "PROPOSING", "created_at": now(), "proposals": [],
                   "critiques": [], "consensus": None, "revision": 1}
+        if isinstance(brief, dict):
+            record["brief"] = brief
         if previous:
             record.update(previous_id=previous["id"], root_id=previous.get("root_id", previous["id"]),
                           prior_spec_id=previous.get("spec", {}).get("spec_id") or previous.get("prior_spec_id"),
@@ -243,7 +321,10 @@ class IdeaDiscussions:
         previous = self.get(key)
         if previous["status"] not in {"AWAITING_APPROVAL", "DESIGN_REVIEW", "APPROVED"}:
             raise ValueError("当前讨论还不能退回重议")
-        return self.start({**body, "idea": previous["idea"], "mode": previous["mode"]}, previous)
+        payload = {**body, "idea": previous["idea"], "mode": previous["mode"]}
+        if previous.get("brief"):
+            payload["brief"] = previous["brief"]
+        return self.start(payload, previous)
 
     def retry(self, key):
         config = AIConfig.from_env()
@@ -278,7 +359,12 @@ class IdeaDiscussions:
 
     def _discuss(self, record, client, previous):
         idea = record["idea"]
+        brief = record.get("brief")
         context = {"idea": idea}
+        if brief:
+            context["brief"] = {"project_name": brief.get("project_name"),
+                                "goal": brief.get("goal"), "constraints": brief.get("constraints"),
+                                "requirements": brief.get("requirements")}
         if previous:
             context.update(feedback=record["feedback"], previous_requirements=previous["consensus"]["requirements"])
         failed_role = None
@@ -364,6 +450,28 @@ class IdeaDiscussions:
                 if previous:
                     outcome["open_questions"].append("本地规则请人工核对退回意见：" + record["feedback"][:200])
                 consensus = _consensus_fields(outcome)
+            if brief:
+                # 讨论基于「项目输入」的需求展开，共识收敛回带 REQ-x / AC-x 编号的需求，
+                # 使规格可逐条追溯。重议轮次先按用户意见改写需求，再由各角色复核。
+                base = [
+                    {"requirement_id": str(row.get("requirement_id") or f"REQ-{i:03d}").strip(),
+                     "acceptance_id": str(row.get("acceptance_id") or f"AC-{i:03d}").strip(),
+                     "title": str(row.get("title") or "").strip(),
+                     "acceptance": str(row.get("acceptance_criteria") or "").strip()}
+                    for i, row in enumerate(brief["requirements"], 1)
+                    if str(row.get("title") or "").strip()
+                ]
+                revised_notes = []
+                if previous and record.get("feedback"):
+                    base, revised_notes = _apply_feedback(base, record["feedback"])
+                    if not 1 <= len(base) <= 12:
+                        base = base[:12] or base[:1]
+                consensus["title"] = str(brief.get("project_name") or consensus.get("title") or idea)
+                consensus["requirements"] = base
+                consensus.setdefault("decisions", [])
+                consensus.setdefault("open_questions", [])
+                if revised_notes:
+                    consensus["decisions"] = list(consensus["decisions"]) + revised_notes
             self._update(record, status="AWAITING_APPROVAL", consensus=consensus)
         except (SandboxError, ValueError) as exc:
             stage = STAGE_NAMES[record["status"]]
