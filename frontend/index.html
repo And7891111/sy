@@ -38,6 +38,13 @@
     }
     .nav-btn:hover, .topbar > button:hover { background: #263d58; color: #fff; border-color: #3a536f; }
     .nav-btn.active { color: #f4bf8f; background: #263d58; border-color: #3a536f; font-weight: 650; }
+    .studio-nav-tabs { display: flex; flex-direction: column; gap: 3px; }
+    .studio-nav-tabs .st-tab {
+      font-size: 12px; cursor: pointer; padding: 8px 11px; border-radius: 7px; text-align: left;
+      color: #c9d7e8; background: transparent; border: 1px solid transparent; white-space: normal;
+    }
+    .studio-nav-tabs .st-tab:hover { background: #263d58; color: #fff; border-color: #3a536f; }
+    .studio-nav-tabs .st-tab.active { color: #f4bf8f; background: #263d58; border-color: #3a536f; font-weight: 650; }
     .nav-group-label { font-size: 11px; letter-spacing: .045em; color: #a9bbd0; padding: 12px 10px 4px; border-top: 1px solid #30445d; margin-top: 6px; }
     .nav-group-label:first-child { border-top: 0; margin-top: 0; padding-top: 2px; }
     .hist-trigger {
@@ -76,6 +83,7 @@
       .topbar { position: relative; height: auto; width: 100%; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 16px; border-right: none; border-bottom: 1px solid #21354d; }
       .topbar::before { font-size: 17px; }
       .nav { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+      .studio-nav-tabs { flex-direction: row; flex-wrap: wrap; }
       .nav-btn, .topbar > button { width: auto; text-align: center; }
       .main { width: 100%; margin: 0 auto; padding: 16px 12px 40px; }
     }
@@ -105,8 +113,8 @@
 
   <header class="topbar"><nav class="nav">
 
-      <div class="nav-group-label">工作流工作区</div>
-      <button type="button" class="nav-btn" data-page="studio">流程设计器 <span class="studio-nav-new">NEW</span></button>
+      <div class="nav-group-label">流程阶段</div>
+      <div id="studio-nav-tabs" class="studio-nav-tabs"></div>
       <div class="nav-group-label">历史任务</div>
       <button type="button" id="history-task-trigger" class="hist-trigger" aria-expanded="false" aria-controls="history-task-panel">
         <span id="history-task-label">选择已产出代码的任务…</span><span class="hist-caret">▾</span>

@@ -158,11 +158,20 @@
     append(action,btn('项目输入',()=>setTab('intake')),btn('保存草稿',save),btn('导出 JSON',()=>download('taskflow-workflow.json',JSON.stringify(graph,null,2)),'st-primary'));
     append(root,append(head,text,action));metrics=E('div','studio-overview');root.appendChild(metrics);
     renderMetrics();
-    const tabs=E('div','studio-tabs');[['discuss','Agent 讨论生成规格'],['intake','项目输入'],['spec','规格确认'],['live','真实模型评审'],['canvas','流程画布'],['trials','运行工作台'],['deliveries','历史任务'],['models','模型与 API'],['history','执行与历史']].forEach(([id,label])=>{const b=btn(label,id==='trials'?openTrials:()=>setTab(id),'st-tab'+(tab===id?' active':''));b.dataset.stTab=id;tabs.appendChild(b);});
-    root.appendChild(tabs);body=E('div');root.appendChild(body);renderBody();
+    const tabDefs=[['discuss','Agent 讨论生成规格'],['intake','项目输入'],['spec','规格确认'],['live','真实模型评审'],['canvas','流程画布'],['trials','运行工作台'],['deliveries','历史任务'],['models','模型与 API'],['history','执行与历史']];
+    const navTabs=doc.getElementById('studio-nav-tabs');
+    if(navTabs){
+      navTabs.replaceChildren();
+      tabDefs.forEach(([id,label])=>{const b=btn(label,id==='trials'?openTrials:()=>setTab(id),'st-tab'+(tab===id?' active':''));b.dataset.stTab=id;navTabs.appendChild(b);});
+    }else{
+      const tabs=E('div','studio-tabs');
+      tabDefs.forEach(([id,label])=>{const b=btn(label,id==='trials'?openTrials:()=>setTab(id),'st-tab'+(tab===id?' active':''));b.dataset.stTab=id;tabs.appendChild(b);});
+      root.appendChild(tabs);
+    }
+    body=E('div');root.appendChild(body);renderBody();
   }
   function renderBody(){
-    root.querySelectorAll('[data-st-tab]').forEach(b=>b.classList.toggle('active',b.dataset.stTab===tab));
+    doc.querySelectorAll('[data-st-tab]').forEach(b=>b.classList.toggle('active',b.dataset.stTab===tab));
     clear(body);status=null;
     if(tab==='discuss')return renderDiscuss();
     if(tab==='intake'&&intake)return renderIntake();
@@ -342,7 +351,8 @@
     const sorted=[...deliveries].sort((a,b)=>{
       const pa=deliveryMeta(a.trial_id).pinned?1:0,pb=deliveryMeta(b.trial_id).pinned?1:0;
       if(pa!==pb)return pb-pa;
-      return 0;
+      const ta=Date.parse(a.updated_at||a.created_at||'')||0,tb=Date.parse(b.updated_at||b.created_at||'')||0;
+      return tb-ta;
     });
     const visible=sorted.filter(d=>histShowArchived.value||!deliveryMeta(d.trial_id).archived);
     const shown=histCollapsed.value?visible.slice(0,5):visible;
@@ -351,7 +361,7 @@
     shown.forEach((d)=>{
       const meta=deliveryMeta(d.trial_id);
       const row=E('div','hist-row'+(selectedDelivery===d?' selected':''));
-      const open=btn('',()=>showDelivery(sorted.indexOf(d)),'hist-open');
+      const open=btn('',()=>showDelivery(d.trial_id),'hist-open');
       if(meta.pinned)open.appendChild(E('span','hist-pin','★'));
       open.appendChild(E('span','hist-name',meta.name||d.project||d.trial_id));
       open.appendChild(E('span','hist-date',historyDate(d.updated_at)));
@@ -382,11 +392,71 @@
     const open=typeof force==='boolean'?force:panel.hidden;
     panel.hidden=!open;trigger.setAttribute('aria-expanded',String(open));
   }
-  function showDelivery(index){
-    selectedDelivery=deliveries[Number(index)]||null;
+  function parseBriefText(text){
+    // 交付物 manifest 里的 brief 是纯文本：项目名/目标/约束 + "DEV-001 标题 | 验收：…" 行。
+    const lines=String(text||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+    let name='',goal='',users='',constraints='';const requirements=[];
+    lines.forEach(line=>{
+      if(line.startsWith('项目名称：'))name=line.slice(5).trim();
+      else if(line.startsWith('项目目标：'))goal=line.slice(5).trim();
+      else if(line.startsWith('目标用户：'))users=line.slice(5).trim();
+      else if(line.startsWith('约束：'))constraints=line.slice(3).trim();
+      else{
+        const m=line.match(/^(\S+)\s+(.+?)\s*\|\s*验收[：:]\s*(.+)$/);
+        if(m)requirements.push({requirement_id:m[1],title:m[2].trim(),acceptance_criteria:m[3].trim()});
+      }
+    });
+    return {project_name:name,goal,target_users:users,constraints,requirements,brief_id:text?('BRIEF-'+String(text).length):''};
+  }
+  function adoptProjectBrief(d){
+    // 选中历史项目后，把该项目的需求规格回填到前面各页面，使项目输入/规格确认/评审都指向同一项目。
+    let brief=d&&d.brief;
+    if(brief&&typeof brief==='string')brief=parseBriefText(brief);
+    if(!brief||!Array.isArray(brief.requirements)||!brief.requirements.length)return false;
+    const reqs=brief.requirements.map(r=>({name:String(r.title||''),acceptance:String(r.acceptance_criteria||'')})).filter(r=>r.name);
+    if(!reqs.length)return false;
+    const base=intakeDraft&&Array.isArray(intakeDraft.features)?intakeDraft:intake.initial();
+    intakeDraft={...base,name:String(brief.project_name||''),goal:String(brief.goal||''),
+      users:String(brief.target_users||''),features:reqs};
+    activeReviewBrief={brief_id:String(brief.brief_id||d.trial_id||''),project_name:brief.project_name,
+      goal:brief.goal,target_users:brief.target_users,constraints:brief.constraints,
+      template_id:base.template,template_version:base.template_version,
+      requirements:clone(brief.requirements)};
+    intakePreview=null;specDraft=null;specDiscuss=null;specRounds=[];specFeedback='';specAutoGenerate=false;
+    specConfirmed=null;specBusy=false;liveSelected=null;
+    stopSpecDiscussWatch();
+    safeWrite(INTAKE,intakeDraft);safeWrite(SPEC,null);
+    return true;
+  }
+  async function adoptTrialBrief(trial){
+    // 选中一个试运行项目后，把它的需求规格回填到前面各页面（结构化 brief 优先，纯文本兜底）。
+    if(!trial)return false;
+    const trialId=trial.id||'';
+    const brief=trial?.version?.snapshot?.review_brief;
+    if(brief&&brief.requirements&&brief.requirements.length)return adoptProjectBrief({brief,trial_id:trialId});
+    let textBrief='';
+    try{
+      const md=await fetch('/api/studio/workflow-trials/'+encodeURIComponent(trialId)+'/deliverable',{cache:'no-store'});
+      if(md.ok){const dd=await md.json();textBrief=(dd.deliverable&&dd.deliverable.brief)||'';}
+    }catch(_){}
+    return textBrief?adoptProjectBrief({brief:textBrief,trial_id:trialId}):false;
+  }
+  async function showDelivery(trialId){
+    selectedDelivery=deliveries.find(d=>d.trial_id===trialId)||null;
     const label=doc.getElementById('history-task-label');
     if(label)label.textContent=selectedDelivery?((deliveryName(selectedDelivery))+' · '+(selectedDelivery.port?'端口 '+selectedDelivery.port:'')):'选择已产出代码的任务…';
     renderHistoryPanel();toggleHistoryPanel(false);
+    if(selectedDelivery){
+      try{
+        const resp=await fetch('/api/studio/workflow-trials/'+encodeURIComponent(trialId),{cache:'no-store'});
+        if(resp.ok){
+          const data=await resp.json();const trial=data.trial||data;
+          if(await adoptTrialBrief(trial))notice='已载入该项目需求规格，前面页面已同步。';
+          else notice='该项目未记录需求规格，前面页面保留原内容。';
+          renderStatus();
+        }
+      }catch(_){notice='读取项目规格失败，前面页面保留原内容。';}
+    }
     if(tab==='deliveries')renderBody();else setTab('deliveries');
   }
 
@@ -1145,17 +1215,27 @@
     const lock=action('锁定当前草稿',async()=>{
       const checked=validate(graph);
       if(!checked.valid)throw Error(checked.issues.join('；'));
-      const brief=[activeReviewBrief,intakePreview?.brief,intake.validateBrief(intakeDraft).valid?intake.buildBrief(intakeDraft):null]
-        .find(candidate=>candidate&&candidate.brief_id===graph.brief_id);
+      const candidates=[activeReviewBrief,intakePreview?.brief,intake.validateBrief(intakeDraft).valid?intake.buildBrief(intakeDraft):null].filter(Boolean);
+      // 优先用与画布同源的规格；否则用当前规格（让锁定总能固化并同步到当前项目）。
+      const brief=candidates.find(c=>c.brief_id===graph.brief_id)||candidates[0]||null;
       const snapshot=clone(graph);
       if(brief){
-        const trace=intake.validateTrace(brief,graph);
-        if(!trace.valid)throw Error(trace.issues.join('；'));
+        // 同源规格（brief_id 与画布一致）仍走严格追溯门禁；
+        // 跨源时（当前规格锁定到通用草稿）跳过追溯，仅固化规格以支持「锁定后切换」。
+        if(brief.brief_id&&brief.brief_id===graph.brief_id){
+          const trace=intake.validateTrace(brief,graph);
+          if(!trace.valid)throw Error(trace.issues.join('；'));
+        }
         const {brief_id,project_name,goal,target_users,constraints,template_id,template_version,requirements}=brief;
         snapshot.review_brief={brief_id,project_name,goal,target_users,constraints,template_id,template_version,requirements};
       }
       const {version}=await trialPost(versionPath,{graph:snapshot});
       trialMessage='已锁定 v'+version.revision+' · '+version.digest.slice(0,12);
+      // 锁定后同步前面各页面：以刚固化的规格为准，让项目输入/规格确认/评审都指向本项目。
+      if(snapshot.review_brief&&snapshot.review_brief.requirements&&snapshot.review_brief.requirements.length){
+        adoptProjectBrief({brief:snapshot.review_brief,trial_id:version.id||version.graph_key||''});
+        trialMessage+=' · 已同步项目规格到前面页面';
+      }
       await refreshTrials();
     },'st-primary');
     append(heading,append(E('div','studio-tools'),action('刷新',async()=>{
@@ -1215,6 +1295,9 @@
         selectedTrialNode=null;
         selectedAuditFilter='all';
         setRuntimeTrial(currentTrial,null,false);
+        // 同步前面各页面的规格到当前项目。
+        await adoptTrialBrief(currentTrial);
+        if(tab==='trials')renderBody();
       },'st-run-link'+(currentTrial?.id===trial.id?' active':''));
       row.title=trial.id;
       append(library,row);

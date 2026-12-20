@@ -1,6 +1,8 @@
 """冒烟测试模块的回归测试：必须真启动、真打接口、真断言。"""
 from pathlib import Path
 
+import pytest
+
 from p6.delivery_smoke import smoke_test
 
 GOOD_APP = '''import json
@@ -236,3 +238,57 @@ def test_smoke_reports_actionable_error_for_fake_upload_response(tmp_path):
     assert "上传" in report["error"]
     assert report.get("suggestion")
     assert "文件 URL" in report["error"] or "真实" in report["error"]
+
+
+def test_wants_real_images_is_explicit_only():
+    from p6.delivery_smoke import wants_real_images
+
+    assert wants_real_images("宠物类别大全展示真实猫狗图片") is True
+    assert wants_real_images("使用远程图片 URL 显示照片") is True
+    assert wants_real_images("展示商品图片") is False
+    assert wants_real_images("用户上传图片") is False
+
+
+def test_frontend_real_image_gate_is_opt_in():
+    from p6.delivery_builder import _validate_frontend
+
+    html = ('<html><style></style><script>fetch("/api/items").catch(()=>{});'
+            'const disabled=false;load();</script>'
+            '<img src="https://example.com/cat.jpg" onerror="this.src=\'fallback\'">'
+            '</html>')
+    _validate_frontend(html, require_real_images=True)
+    _validate_frontend('<html><style></style><script>fetch("/api/items").catch(()=>{});disabled;load();</script></html>')
+    with pytest.raises(ValueError, match="onerror"):
+        _validate_frontend(html.replace(' onerror="this.src=\'fallback\'"', ''),
+                           require_real_images=True)
+
+
+def test_real_image_smoke_checks_remote_url_without_affecting_normal_project(tmp_path, monkeypatch):
+    import p6.delivery_smoke as smoke
+
+    port = _free_port()
+    root = tmp_path / "real-images"
+    _prepare(root, GOOD_APP, port)
+    (root / "index.html").write_text(
+        '<html><body><img src="https://example.com/cat.jpg" '
+        'onerror="this.src=\'fallback\'" alt="猫"></body></html>', encoding="utf-8")
+    original = smoke._request
+
+    def fake_request(url, method="GET", body=None, timeout=5.0):
+        if url.startswith("https://example.com/"):
+            return {"status": 200, "body": "", "content_type": "image/jpeg"}
+        return original(url, method, body, timeout)
+
+    monkeypatch.setattr(smoke, "_request", fake_request)
+    report = smoke.smoke_test(root, port, brief="宠物类别大全展示真实猫狗图片",
+                              require_real_images=True)
+    assert report["ok"] is True, report
+    by_name = {item["name"]: item for item in report["checks"]}
+    assert by_name["远程图片回退"]["ok"] is True
+    assert by_name["远程图片可达"]["ok"] is True
+    assert report["remote_image_probe"]["content_type"] == "image/jpeg"
+
+    normal = smoke.smoke_test(root, port, brief="普通记账系统")
+    normal_names = {item["name"] for item in normal["checks"]}
+    assert "远程图片可达" not in normal_names
+    assert "远程图片回退" not in normal_names

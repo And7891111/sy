@@ -17,7 +17,7 @@ from typing import Any
 from orchestrator.sandbox.ai_client import AIClient
 from orchestrator.sandbox.exceptions import SandboxOutputFormatError
 
-from .delivery_smoke import smoke_test
+from .delivery_smoke import smoke_test, wants_real_images
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DELIVERABLES_ROOT = PROJECT_ROOT / "artifacts" / "deliverables"
@@ -191,6 +191,10 @@ FRONTEND_SYSTEM = """你是开发 Agent，只生成静态前端页面。
 - 必须加入卡通/插画元素让页面生动（禁止只用纯文字色块）：用内联 SVG 手绘可爱的卡通吉祥物或主题插画（例如：抱着书本微笑的拟人笔记本、堆叠的书本、举着灯泡的小人、笑脸便签），放在入口页 Hero 区、空状态和侧边栏；SVG 用绿白配色、圆润线条、简单几何形状（圆/椭圆/路径）绘制，不要引用外部图片。同时在标题、按钮、标签、功能卡片里自然使用 emoji（如 📚✨⭐💬🔍✍️）增加亲和力。入口页 Hero 区要有一幅较明显的卡通插画作为视觉焦点，不要只有文字和纯色块。
 - 视觉层次要丰富：使用渐变背景（浅绿到白）、装饰性圆形/气泡背景、卡片悬浮阴影与圆角、图标徽章；但保持绿白主色调统一，不要花哨刺眼。"""
 
+REMOTE_IMAGE_SYSTEM = """- 仅当需求明确要求真实图片/真实照片时生效：允许在 <img src> 中使用固定的 https:// 图片 URL，但不得引入外部 CSS/JS/字体或 CDN。
+- 每张远程图片必须写 onerror 回退到内联 SVG 卡通占位图，并为 <img> 提供中文 alt；远程图片必须与分类/条目一一对应，不得使用随机图片。
+- 图片 URL 固定写在前端代码中，不要在运行时向用户索取任意 URL；不要在后端抓取外部网页，避免 SSRF。"""
+
 
 def _extract_json(text: str) -> dict[str, Any]:
     cleaned = text.strip()
@@ -245,7 +249,7 @@ def _validate_backend(app_py: str) -> None:
         raise ValueError(f"生成的 app.py 语法错误：{exc.msg}") from exc
 
 
-def _validate_frontend(index_html: str) -> None:
+def _validate_frontend(index_html: str, *, require_real_images: bool = False) -> None:
     if "<html" not in index_html.lower() or "<style" not in index_html.lower():
         raise ValueError("生成的前端不是完整的独立页面")
     if "<script" not in index_html.lower() or "fetch(" not in index_html:
@@ -259,6 +263,11 @@ def _validate_frontend(index_html: str) -> None:
     refresh_signals = ("loadItems(", "load", "reload", "refresh", "location.reload")
     if not any(signal in index_html for signal in refresh_signals):
         raise ValueError("生成的前端在提交成功后没有刷新列表，状态变更不可见")
+    if require_real_images:
+        if not re.search(r"https?://", index_html):
+            raise ValueError("真实图片项目缺少 https 图片 URL")
+        if "onerror" not in index_html.lower():
+            raise ValueError("真实图片项目缺少远程图片加载失败的 onerror 回退")
 
 
 def _brief_from_trial(trial: dict[str, Any]) -> str:
@@ -466,6 +475,7 @@ def build_deliverable(trial: dict[str, Any], feedback: str = "") -> dict[str, An
         raise ValueError("生成交付物需要配置 LLM_API_KEY")
 
     brief = _brief_from_trial(trial)
+    real_images = wants_real_images(brief)
     project = str(trial.get("version", {}).get("snapshot", {}).get("name") or "生成的应用")
     port = _allocate_port(trial_id)
     root.mkdir(parents=True, exist_ok=True)
@@ -503,12 +513,13 @@ def build_deliverable(trial: dict[str, Any], feedback: str = "") -> dict[str, An
             + "\n\n页面必须覆盖后端提供的所有 /api 操作，使用 fetch() 完成真实交互。"
             + "\n前端提交的每个字段名必须与后端读取的字段名逐字一致，尤其是备注类字段。"
             + "\n风格要求：绿白配色（青绿 #2FA36B 主色、深绿 #173B2C 侧边栏、浅绿白底 #F6FBF8、白卡片），做成入口页+应用内页双层界面，点击入口卡片进入内页（侧边栏导航+卡片网格），界面精致统一，禁止黄色橙色主色。"
+            + ("\n" + REMOTE_IMAGE_SYSTEM if real_images else "")
             + (f"\n\n用户对本项目的修改意见（必须认真落实，逐条改进）：\n{feedback}\n请在保持功能完整的前提下按意见调整界面与交互。" if feedback.strip() else "")
             + f"\n后端默认端口是 {port}；请求失败时请用中文提示用户先执行 python app.py --port {port} 再访问后端。"
         )
         try:
             index_html = _call_field(client, "index_html", FRONTEND_SYSTEM, frontend_prompt)
-            _validate_frontend(index_html)
+            _validate_frontend(index_html, require_real_images=real_images)
         except (ValueError, SandboxOutputFormatError) as exc:
             failure_report = f"前端生成失败：{exc}。解决方案：减少前端代码量，只输出单个合法 JSON 对象与完整 HTML。"
             last_problem = str(exc)
@@ -538,7 +549,7 @@ def build_deliverable(trial: dict[str, Any], feedback: str = "") -> dict[str, An
         (root / "README.md").write_text(
             _readme(project, app_py, port), encoding="utf-8")
 
-        smoke = smoke_test(root, port, brief=brief)
+        smoke = smoke_test(root, port, brief=brief, require_real_images=real_images)
         if smoke["ok"]:
             break
         last_problem = smoke.get("error") or smoke.get("log") or "接口不可用"

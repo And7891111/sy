@@ -24,6 +24,11 @@ SMOKE_LOG = "smoke.log"
 
 UPLOAD_HINTS = ("上传", "导入", "图片", "文件", "附件", "upload", "import",
                 "image", "file", "attachment", "avatar", "photo", "缩略图")
+REAL_IMAGE_HINTS = ("真实图片", "真实照片", "真实猫狗图片", "真实动物图片", "实拍图",
+                    "远程图片", "网络图片", "在线图片", "图片url", "图片 url",
+                    "https://", "http://", "照片")
+IMAGE_URL_HOSTS = ("images.unsplash.com", "images.pexels.com", "upload.wikimedia.org",
+                   "cdn.pixabay.com", "placehold.co")
 # 1x1 透明 PNG，用于真实验证上传链路
 TINY_PNG_BASE64 = (
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAF"
@@ -95,6 +100,33 @@ def needs_upload(brief: str, app_source: str, index_html: str) -> bool:
     has_verb = any(word in corpus for word in upload_verbs)
     has_noun = any(word in corpus for word in upload_nouns)
     return has_verb and has_noun
+
+
+def wants_real_images(brief: str) -> bool:
+    """仅当需求明确要求真实/远程图片时启用远程图片模式。"""
+    corpus = (brief or "").lower()
+    return any(hint in corpus for hint in REAL_IMAGE_HINTS)
+
+
+def _remote_image_candidates(*sources: str) -> list[str]:
+    urls: list[str] = []
+    for source in sources:
+        urls.extend(re.findall(r"https?://[^\s\"'<>)]+", source or ""))
+    seen: set[str] = set()
+    candidates: list[str] = []
+    for url in urls:
+        clean = url.replace("&amp;", "&").rstrip(".,;")
+        if clean in seen:
+            continue
+        seen.add(clean)
+        lowered = clean.lower()
+        if "www.w3.org" in lowered:
+            continue
+        looks_like_image = bool(re.search(r"\.(png|jpe?g|gif|webp|svg)(\?|$)", lowered)) \
+            or any(host in lowered for host in IMAGE_URL_HOSTS)
+        if looks_like_image:
+            candidates.append(clean)
+    return candidates
 
 
 def _upload_paths(post_paths: list[str]) -> list[str]:
@@ -250,6 +282,10 @@ def _suggest_fix(checks: list[dict[str, Any]], report: dict[str, Any]) -> str:
         suggestions.append("上传成功后返回可访问的文件 URL/路径，并提供 GET 接口返回 image/* 内容")
     if "前端显示图片" in failed:
         suggestions.append("前端列表用 <img src=\"后端返回的URL\"> 显示真实缩略图")
+    if "远程图片回退" in failed:
+        suggestions.append("远程图片必须带 onerror 回退到内联 SVG，且至少配置一个 https 图片 URL")
+    if "远程图片可达" in failed:
+        suggestions.append("检查远程图片 URL 是否返回 200 与 image/*；必要时换用固定白名单图片地址")
     if not suggestions:
         suggestions.append("根据 smoke.json 的 checks 逐项修复后重新生成交付物")
     return "；".join(suggestions)
@@ -271,7 +307,8 @@ def _check(name: str, method: str, path: str, response: dict[str, Any],
 
 def smoke_test(root: Path, port: int, *, timeout_s: float = 20.0,
                probe_limit: int = 12, brief: str = "",
-               require_upload: bool | None = None) -> dict[str, Any]:
+               require_upload: bool | None = None,
+               require_real_images: bool | None = None) -> dict[str, Any]:
     """启动 root/app.py，真实请求接口并返回结构化报告。"""
     checks: list[dict[str, Any]] = []
     runtime_path = root / RUNTIME_FILE
@@ -342,6 +379,7 @@ def smoke_test(root: Path, port: int, *, timeout_s: float = 20.0,
         app_source = app_path.read_text(encoding="utf-8")
     get_paths = _method_paths(app_source, "GET")
     post_paths = _method_paths(app_source, "POST")
+    api_bodies: list[str] = []
     probed = 0
     seen: set[tuple[str, str]] = set()
     for path, method in [(p, "GET") for p in get_paths] + [(p, "POST") for p in post_paths]:
@@ -352,12 +390,36 @@ def smoke_test(root: Path, port: int, *, timeout_s: float = 20.0,
         seen.add((path, method))
         probed += 1
         response = _request(base + path, method, {} if method == "POST" else None)
+        api_bodies.append(str(response.get("body", "")))
         # 4xx 表示参数校验生效；5xx 才是真失败。
         reachable = 200 <= response["status"] < 500
         checks.append(_check(f"接口探测-{probed}", method, path, response, reachable))
 
     index_html = (root / "index.html").read_text(encoding="utf-8") \
         if (root / "index.html").is_file() else ""
+    if require_real_images is None:
+        require_real_images = wants_real_images(brief) if brief else False
+    if require_real_images:
+        candidates = _remote_image_candidates(index_html, *api_bodies)
+        has_fallback = "onerror" in index_html.lower()
+        checks.append(_check("远程图片回退", "STATIC", "index.html",
+                             {"status": 200 if has_fallback else 0},
+                             bool(candidates) and has_fallback))
+        if candidates:
+            probe = _request(candidates[0], timeout=8)
+            reachable = probe["status"] == 200 and \
+                str(probe.get("content_type", "")).lower().startswith("image/")
+            checks.append(_check("远程图片可达", "GET", candidates[0], probe, reachable))
+            report["remote_image_probe"] = {
+                "url": candidates[0], "status": probe["status"],
+                "content_type": probe.get("content_type", ""), "ok": reachable,
+            }
+        else:
+            checks.append(_check("远程图片可达", "STATIC", "index.html",
+                                 {"status": 0}, False))
+            report["remote_image_probe"] = {
+                "ok": False, "error": "页面中没有远程图片 URL",
+            }
     if require_upload is None:
         # 只有需求文本明确提到上传才检查；无 brief 时不猜，避免误伤旧产物。
         require_upload = needs_upload(brief, "", "") if brief else False
