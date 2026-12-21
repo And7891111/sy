@@ -38,6 +38,37 @@ from .workflow_trials import WorkflowTrials, render_trial_log
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_ROOT = PROJECT_ROOT / "frontend"
 DELIVERABLES_ROOT = PROJECT_ROOT / "artifacts" / "deliverables"
+RUNTIME_MODEL_STATUS: dict[str, Any] = {
+    "available": False,
+    "mode": "local-rule",
+    "reason": "尚未探测",
+}
+
+
+def probe_dev_agent() -> dict[str, Any]:
+    """启动时探测模型网关；不可用时自动切到本地规则补跑。"""
+    global RUNTIME_MODEL_STATUS
+    status: dict[str, Any] = {"available": False, "mode": "local-rule", "reason": ""}
+    if os.environ.get("P6_DEV_AGENT") != "1":
+        status["reason"] = "未启用真实开发 Agent（P6_DEV_AGENT 未设置为 1）"
+    elif os.environ.get("P6_DEV_AGENT_AUTO_FALLBACK") == "0":
+        status["available"] = True
+        status["mode"] = "real"
+        status["reason"] = "已关闭自动降级，按真实模型调用"
+    else:
+        try:
+            from orchestrator.sandbox.ai_client import AIClient
+            client = AIClient()
+            if client.mode != "real":
+                status["reason"] = "未配置真实模型密钥，自动使用本地规则补跑"
+            else:
+                client.call("developer", "请只回复 OK", timeout_s=5)
+                status.update(available=True, mode="real", reason="模型网关探测通过")
+        except Exception as exc:
+            status["reason"] = "模型网关探测失败（" + type(exc).__name__ + "：" + str(exc)[:180] + "），自动使用本地规则补跑"
+    RUNTIME_MODEL_STATUS = status
+    os.environ["P6_DEV_AGENT_AVAILABLE"] = "1" if status["available"] else "0"
+    return status
 
 
 def _list_deliveries() -> list[dict[str, Any]]:
@@ -375,8 +406,12 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
                     return
                 self._send_json(200, {"ok": True, "trial": record})
                 return
+            if path == "/api/studio/runtime-mode":
+                self._send_json(200, {"ok": True, **RUNTIME_MODEL_STATUS})
+                return
             if path == "/api/studio/model":
-                self._send_json(200, {"ok": True, **studio_reviews.configuration()})
+                self._send_json(200, {"ok": True, **studio_reviews.configuration(),
+                                      "runtime_mode": RUNTIME_MODEL_STATUS})
                 return
             if path == "/api/studio/reviews":
                 self._send_json(200, {"ok": True, "reviews": studio_reviews.list()})
@@ -678,6 +713,8 @@ def serve(
 ) -> None:
     if not store.list_runs():
         ingest_demo(store)
+    mode_status = probe_dev_agent()
+    print("P6 开发 Agent 模式：" + mode_status["mode"] + " · " + mode_status["reason"])
     handler = make_handler(store)
     server = ThreadingHTTPServer((host, port), handler)
     url = f"http://{host}:{port}/"

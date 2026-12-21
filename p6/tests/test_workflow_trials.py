@@ -1,6 +1,7 @@
 import copy
 import pytest
 
+from orchestrator.sandbox.exceptions import SandboxError
 from p6.workflow_trials import WorkflowTrials, render_trial_log
 
 
@@ -298,3 +299,32 @@ def test_render_trial_log_uses_real_events_and_evidence(tmp_path):
     assert "NODE_STARTED" in log and "NODE_CHECKED" in log
     assert "A title=需求 role=requirement status=PASSED" in log
     assert "nodes=3" in log and "passed=1" in log
+
+
+def test_dev_agent_quota_error_falls_back_to_local_rule(tmp_path, monkeypatch):
+    import orchestrator.sandbox.dev_agent as dev_agent
+
+    class QuotaAgent:
+        def implement(self, *args, **kwargs):
+            raise SandboxError("模型网关拒绝请求（HTTP 402）", {"status_code": 402})
+
+    monkeypatch.setattr(dev_agent, "DevAgent", QuotaAgent)
+    monkeypatch.setenv("P6_DEV_AGENT", "1")
+    monkeypatch.setenv("P6_DEV_AGENT_AVAILABLE", "1")
+
+    draft = graph()
+    draft["tasks"][0]["role"] = "developer"
+    service = WorkflowTrials(tmp_path / "fallback.db")
+    version = service.freeze(draft)
+    created = service.create_trial(version["id"])
+    record = service.act(created["id"], "advance", len(created["events"]))
+
+    node = record["nodes"]["A"]
+    assert node["status"] == "PASSED"
+    assert "本地规则补跑" in node["evidence"]
+    assert record["status"] != "FAILED"
+    types = [event["type"] for event in record["events"]]
+    assert "DEV_FAILED" in types and "DEV_FALLBACK" in types
+    fallback = next(event for event in record["events"] if event["type"] == "DEV_FALLBACK")
+    assert fallback["mode"] == "local-rule"
+    assert "402" in fallback["error"]

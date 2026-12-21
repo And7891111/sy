@@ -151,6 +151,101 @@
     selected=id;mark('已添加节点 '+id+'，请设置上游依赖。');renderCanvas();renderInspector();
   }
   function setTab(next){if(tab==='spec'&&next!=='spec')stopSpecDiscussWatch();tab=next;renderBody();}
+  const STAGE_STATE_LABELS={done:'已完成',active:'进行中',waiting:'未开始',invalid:'已失效'};
+  function stageStates(){
+    let brief=null;try{brief=briefForSpec();}catch(_){}
+    const intakeDone=Boolean(intakeDraft&&intake&&intake.validateBrief(intakeDraft).valid);
+    let specState='waiting';
+    if(specConfirmed){
+      const same=brief&&specConfirmed.requirement_baseline&&specConfirmed.requirement_baseline.brief_id===brief.brief_id;
+      specState=same?'done':'invalid';
+    }else if(specDraft||tab==='spec')specState='active';
+    const reviews=Object.values(currentTrial?.nodes||{}).flatMap(node=>node.reviews||[]);
+    const reviewState=reviews.length?'done':(tab==='live'?'active':'waiting');
+    const graphState=(graph.brief_id&&graph.tasks.length)?'done':(tab==='canvas'?'active':'waiting');
+    let trialState='waiting';
+    if(currentTrial){
+      if(currentTrial.status==='COMPLETED')trialState='done';
+      else if(['READY','RUNNING','PAUSED','WAITING_HUMAN'].includes(currentTrial.status))trialState='active';
+      else trialState='invalid';
+    }
+    const deliveryState=(currentDeliverable&&currentTrial&&currentDeliverable.trial_id===currentTrial.id)?'done':(currentTrial?.status==='COMPLETED'?'active':'waiting');
+    return [
+      {key:'intake',label:'项目输入',state:intakeDone?'done':(tab==='intake'?'active':'waiting')},
+      {key:'spec',label:'规格确认',state:specState},
+      {key:'review',label:'真实评审',state:reviewState},
+      {key:'canvas',label:'流程画布',state:graphState},
+      {key:'trials',label:'试运行',state:trialState},
+      {key:'delivery',label:'交付',state:deliveryState},
+    ];
+  }
+  function renderStageProgress(){
+    const oldBar=doc.getElementById('st-stage-bar');if(oldBar)oldBar.remove();
+    let note=doc.getElementById('st-stage-note');
+    if(!note){
+      note=E('div','st-stage-note');note.id='st-stage-note';
+      if(body)root.insertBefore(note,body);else root.appendChild(note);
+    }
+    const keyByTab={discuss:'intake',intake:'intake',spec:'spec',live:'review',canvas:'canvas',trials:'trials',deliveries:'delivery'};
+    const key=keyByTab[tab];
+    if(!key){note.hidden=true;return;}
+    note.hidden=false;
+    const states=stageStates();
+    const current=states.find(item=>item.key===key)||states[0];
+    note.textContent='当前阶段：'+current.label+' · '+STAGE_STATE_LABELS[current.state];
+    note.title=current.label+' · '+STAGE_STATE_LABELS[current.state];
+  }
+  const AUTO_STAGE_LABELS={done:'完成',active:'进行中',waiting:'等待',failed:'失败',invalid:'已失效'};
+  function resetAutoStages(trial){
+    autoStages=[
+      {key:'trial',label:'创建/读取试运行',state:'done',detail:trial?.id||''},
+      {key:'baseline',label:'推进需求基线',state:'waiting',detail:'等待调度'},
+      {key:'dev',label:'开发节点',state:'waiting',detail:'等待需求基线'},
+      {key:'test',label:'测试节点',state:'waiting',detail:'等待开发节点'},
+      {key:'delivery',label:'生成交付物',state:'waiting',detail:'等待试运行完成'},
+    ];
+  }
+  function setAutoStage(key,state,detail){
+    const stage=autoStages.find(item=>item.key===key);
+    if(stage){stage.state=state;if(detail!==undefined)stage.detail=detail;}
+  }
+  function failActiveAutoStage(detail){
+    const stage=autoStages.find(item=>item.state==='active');
+    if(stage){stage.state='failed';stage.detail=detail||stage.detail;}
+  }
+  function syncAutoStages(trial){
+    if(!autoStages.length||!trial)return;
+    const tasks=trial.version?.snapshot?.tasks||[];
+    const roleOf=id=>tasks.find(t=>t.task_id===id)?.role||'';
+    const nodes=Object.entries(trial.nodes||{});
+    const passed=nodes.filter(([,n])=>n.status==='PASSED').map(([id])=>id);
+    const failed=String(trial.failed_node||'');
+    const devPassed=passed.filter(id=>roleOf(id)==='developer'||id.startsWith('DEV-'));
+    const testPassed=passed.filter(id=>roleOf(id)==='tester'||id.startsWith('TEST-'));
+    const baselineDone=passed.length>0;
+    setAutoStage('trial','done',trial.id);
+    setAutoStage('baseline',baselineDone?'done':(trial.events?.length>1?'active':'waiting'),baselineDone?'已通过':(trial.events?.length>1?'正在推进':'等待调度'));
+    setAutoStage('dev',devPassed.length?'done':(failed.startsWith('DEV-')?'failed':(baselineDone?'active':'waiting')),
+      devPassed.length?('通过 '+devPassed.join('、')):(failed.startsWith('DEV-')?failed+' 失败':'等待开发节点'));
+    setAutoStage('test',testPassed.length?'done':(failed.startsWith('TEST-')?'failed':(devPassed.length?'active':'waiting')),
+      testPassed.length?('通过 '+testPassed.join('、')):(failed.startsWith('TEST-')?failed+' 失败':'等待测试节点'));
+    setAutoStage('delivery',currentDeliverable?.trial_id===trial.id?'done':(trial.status==='COMPLETED'?'active':'waiting'),
+      currentDeliverable?.trial_id===trial.id?'已生成':(trial.status==='COMPLETED'?'正在生成前后端':'等待试运行完成'));
+    if(trial.status==='WAITING_HUMAN'){
+      const waiting=String(trial.waiting_node||'');
+      if(waiting.startsWith('DEV-')){
+        setAutoStage('dev','active','等待人工确认 '+waiting);
+        setAutoStage('test','waiting','等待开发节点');
+      }else if(waiting.startsWith('TEST-')){
+        setAutoStage('test','active','等待人工确认 '+waiting);
+      }else{
+        setAutoStage('baseline','active','等待人工确认 '+(waiting||'人工门禁'));
+        setAutoStage('dev','waiting','等待人工门禁');
+        setAutoStage('test','waiting','等待开发节点');
+      }
+      setAutoStage('delivery','waiting','等待试运行完成');
+    }
+  }
   function header(){
     clear(root);const head=E('div','studio-head'), text=E('div');
     append(text,E('div','studio-eyebrow','TASKFLOW / WORKFLOW DESIGN STUDIO'),E('div','studio-title','流程设计工作台'),E('div','studio-subtitle','设计、校验、观测 · 软件工程全生命周期'));
@@ -171,6 +266,7 @@
     body=E('div');root.appendChild(body);renderBody();
   }
   function renderBody(){
+    renderStageProgress();
     doc.querySelectorAll('[data-st-tab]').forEach(b=>b.classList.toggle('active',b.dataset.stTab===tab));
     clear(body);status=null;
     if(tab==='discuss')return renderDiscuss();
@@ -515,7 +611,7 @@
       if(type==='NODE_STARTED')states[id]='RUNNING';
       else if(type==='HUMAN_GATE')states[id]='WAITING_HUMAN';
       else if(type==='APPROVED')states[id]='PASSED';
-      else if(['NODE_CHECKED','TEST_PASSED'].includes(type))states[id]='PASSED';
+      else if(['NODE_CHECKED','TEST_PASSED','DEV_FALLBACK'].includes(type))states[id]='PASSED';
       else if(['DEV_FAILED','TEST_FAILED'].includes(type))states[id]='FAILED';
       else if(['DEV_RETRY','TEST_RETRY'].includes(type))states[id]='RUNNING';
       else return;
@@ -1102,7 +1198,7 @@
 
   let versions=[], trials=[], currentTrial=null, trialBusy=false, trialMessage='', autoBusy=false;
   const trialLabels={READY:'待推进',RUNNING:'进行中',PAUSED:'暂停',WAITING_HUMAN:'待人工确认',PENDING:'待调度',PASSED:'检查通过',COMPLETED:'完成',REJECTED:'驳回',FAILED:'开发失败',FAILED_TEST:'测试失败'};
-  const eventLabels={TRIAL_CREATED:'创建试运行',PAUSED:'暂停',RESUMED:'恢复',NODE_STARTED:'调度节点',NODE_CHECKED:'依赖检查通过',HUMAN_GATE:'等待人工确认',APPROVED:'人工通过',REJECTED:'人工驳回',TRIAL_COMPLETED:'试运行完成',DEV_FAILED:'开发失败',DEV_RETRY:'重试开发',TEST_PASSED:'测试通过',TEST_FAILED:'测试失败',TEST_RETRY:'重试测试'};
+  const eventLabels={TRIAL_CREATED:'创建试运行',PAUSED:'暂停',RESUMED:'恢复',NODE_STARTED:'调度节点',NODE_CHECKED:'依赖检查通过',HUMAN_GATE:'等待人工确认',APPROVED:'人工通过',REJECTED:'人工驳回',TRIAL_COMPLETED:'试运行完成',DEV_FAILED:'开发失败',DEV_FALLBACK:'本地规则补跑',DEV_RETRY:'重试开发',TEST_PASSED:'测试通过',TEST_FAILED:'测试失败',TEST_RETRY:'重试测试'};
   const trialPath='/api/studio/workflow-trials', versionPath='/api/studio/workflow-versions';
   const trialPost=(path,data)=>liveRequest(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
   async function refreshTrials(){
@@ -1138,6 +1234,10 @@
   }
   let selectedTrialNode=null, selectedAuditFilter='all', currentDeliverable=null, deliveryBusy=false;
   let deliveryVersions=[], deliveryFeedback='';
+  let autoStages=[];
+  let trialStatusFilter='all', trialOnlyCurrent=false, trialShowAll=false;
+  const trialStatusGroups={COMPLETED:'完成',FAILED:'失败',FAILED_TEST:'失败',REJECTED:'失败',RUNNING:'进行中',PAUSED:'进行中',WAITING_HUMAN:'待人工',READY:'待推进',PENDING:'待推进'};
+  const trialStatusGroup=status=>trialStatusGroups[status]||'其他';
   const nodeReviewRoles={requirement:'需求评审',architect:'架构评审',decomposer:'规划评审','quality-gate':'质量评审',qa:'质量评审'};
   async function loadDeliveryVersions(trialId){
     try{
@@ -1145,6 +1245,27 @@
       if(r.ok){const d=await r.json();deliveryVersions=d.versions||[];}
       else deliveryVersions=[];
     }catch(_){deliveryVersions=[];}
+  }
+  async function loadExistingDelivery(trial){
+    if(!trial||trial.status!=='COMPLETED'){
+      currentDeliverable=null;deliveryVersions=[];return;
+    }
+    const url=trialPath+'/'+encodeURIComponent(trial.id)+'/deliverable';
+    try{
+      const data=await liveRequest(url);
+      if(trial.id!==currentTrial?.id)return;
+      currentDeliverable=data.deliverable;
+      await loadDeliveryVersions(trial.id);
+      if(trial.id!==currentTrial?.id)return;
+      try{
+        const runtime=await liveRequest(url+'/run');
+        if(currentDeliverable?.trial_id===trial.id)currentDeliverable.runtime=runtime;
+      }catch(_){/* 运行状态读取失败不影响交付物展示 */}
+    }catch(error){
+      if(/尚未生成交付物/.test(error.message)){
+        currentDeliverable=null;deliveryVersions=[];
+      }
+    }
   }
   function deliveryPanel(delivery,onChanged){
     const panel=E('section','st-run-panel st-run-audit');
@@ -1243,10 +1364,23 @@
       if(currentTrial){
         currentTrial=(await liveRequest(trialPath+'/'+encodeURIComponent(currentTrial.id))).trial;
         if(!runtimeView||runtimeView.trialId!==currentTrial.id)setRuntimeTrial(currentTrial,null,false);
+        if(currentTrial.status==='COMPLETED'&&currentDeliverable?.trial_id!==currentTrial.id)await loadExistingDelivery(currentTrial);
+        if(currentTrial.status!=='COMPLETED'){currentDeliverable=null;deliveryVersions=[];}
       }
     }),lock));
     append(view,heading);
-    if(trialBusy||trialMessage){
+    if(autoStages.length){
+      const box=E('div','st-stage-feedback');
+      box.setAttribute('role','status');
+      append(box,E('div','st-stage-feedback-head',trialMessage||'自动推进进度'));
+      for(const item of autoStages){
+        const row=E('div','st-stage-feedback-row '+item.state);
+        append(row,E('span','st-stage-feedback-state',AUTO_STAGE_LABELS[item.state]||item.state),
+          E('strong','',item.label),E('small','',item.detail||''));
+        box.appendChild(row);
+      }
+      append(view,box);
+    }else if(trialBusy||trialMessage){
       const notice=E('p','st-run-notice',trialBusy?'正在处理…':trialMessage);
       notice.setAttribute('role','status');
       append(view,notice);
@@ -1273,6 +1407,7 @@
           currentTrial=(await trialPost(trialPath,{version_id:version.id})).trial;
           selectedTrialNode=null;
           selectedAuditFilter='all';
+          currentDeliverable=null;deliveryVersions=[];autoStages=[];
           setRuntimeTrial(currentTrial,null,false);
           await refreshTrials();
         }));
@@ -1281,6 +1416,7 @@
           currentTrial=(await trialPost(trialPath,{version_id:version.id,fixture:'capacity-defect'})).trial;
           selectedTrialNode=null;
           selectedAuditFilter='all';
+          currentDeliverable=null;deliveryVersions=[];autoStages=[];
           setRuntimeTrial(currentTrial,null,false);
           await refreshTrials();
         }));
@@ -1288,20 +1424,56 @@
       append(library,row);
     }
     append(library,E('h4','','运行记录'));
-    if(!trials.length)append(library,E('p','','暂无运行记录'));
-    for(const trial of trials){
-      const row=action(trial.id.slice(0,16)+' · '+trialLabels[trial.status],async()=>{
-        currentTrial=(await liveRequest(trialPath+'/'+encodeURIComponent(trial.id))).trial;
-        selectedTrialNode=null;
-        selectedAuditFilter='all';
-        setRuntimeTrial(currentTrial,null,false);
-        // 同步前面各页面的规格到当前项目。
-        await adoptTrialBrief(currentTrial);
-        if(tab==='trials')renderBody();
-      },'st-run-link'+(currentTrial?.id===trial.id?' active':''));
-      row.title=trial.id;
-      append(library,row);
+    const filters=E('div','studio-tools st-run-filters');
+    const statusFilter=E('select');
+    statusFilter.setAttribute('aria-label','运行记录状态筛选');
+    for(const [value,label] of [['all','全部状态'],['完成','完成'],['失败','失败'],['进行中','进行中'],['待人工','待人工'],['待推进','待推进']]){
+      const option=E('option','',label);option.value=value;statusFilter.appendChild(option);
     }
+    statusFilter.value=trialStatusFilter;
+    statusFilter.addEventListener('change',()=>{trialStatusFilter=statusFilter.value;renderBody();});
+    filters.appendChild(statusFilter);
+    const onlyCurrent=btn(trialOnlyCurrent?'显示全部项目':'只看当前项目',()=>{trialOnlyCurrent=!trialOnlyCurrent;renderBody();});
+    onlyCurrent.disabled=!currentTrial;
+    filters.appendChild(onlyCurrent);
+    filters.appendChild(btn(trialShowAll?'收起旧记录':'显示更多',()=>{trialShowAll=!trialShowAll;renderBody();}));
+    library.appendChild(filters);
+    if(!trials.length)append(library,E('p','','暂无运行记录'));
+    const versionById=new Map(versions.map(v=>[v.id,v]));
+    const trialProject=t=>t.name||versionById.get(t.version_id)?.snapshot?.name||'未命名项目';
+    const currentProject=currentTrial?.name||currentTrial?.version?.snapshot?.name||'';
+    const sorted=[...trials].sort((a,b)=>String(b.created_at||b.updated_at||'').localeCompare(String(a.created_at||a.updated_at||'')));
+    const filtered=sorted.filter(t=>(trialStatusFilter==='all'||trialStatusGroup(t.status)===trialStatusFilter)
+      &&(!trialOnlyCurrent||!currentTrial||trialProject(t)===currentProject));
+    let visible=filtered;
+    if(!trialShowAll){
+      visible=filtered.slice(0,10);
+      const selected=filtered.find(t=>t.id===currentTrial?.id);
+      if(selected&&!visible.some(t=>t.id===selected.id))visible=[selected,...visible.slice(0,9)];
+    }
+    const groups=new Map();
+    for(const trial of visible){
+      const name=trialProject(trial);
+      if(!groups.has(name))groups.set(name,[]);
+      groups.get(name).push(trial);
+    }
+    for(const [name,rows] of groups){
+      append(library,E('div','st-run-group-head',name+' · '+rows.length));
+      for(const trial of rows){
+        const row=action(trial.id.slice(0,16)+' · '+trialLabels[trial.status],async()=>{
+          currentTrial=(await liveRequest(trialPath+'/'+encodeURIComponent(trial.id))).trial;
+          selectedTrialNode=null;
+          selectedAuditFilter='all';
+          currentDeliverable=null;deliveryVersions=[];autoStages=[];
+          setRuntimeTrial(currentTrial,null,false);
+          await Promise.all([loadExistingDelivery(currentTrial),adoptTrialBrief(currentTrial)]);
+          if(tab==='trials')renderBody();
+        },'st-run-link'+(currentTrial?.id===trial.id?' active':''));
+        row.title=trial.id+' · '+name;
+        append(library,row);
+      }
+    }
+    if(!trialShowAll&&filtered.length>visible.length)append(library,btn('显示更多（'+(filtered.length-visible.length)+'）',()=>{trialShowAll=true;renderBody();}));
     if(!currentTrial){
       append(main,E('div','st-empty','锁定当前草稿后，从侧栏创建试运行或打开历史记录。'));
       append(body,view);
@@ -1328,6 +1500,7 @@
       while(steps<80){
         const fresh=(await liveRequest(trialPath+'/'+encodeURIComponent(trial.id))).trial;
         currentTrial=fresh;steps+=1;
+        syncAutoStages(fresh);
         if(onUpdate)onUpdate(fresh,'读取试运行状态…第 '+steps+' 步');
         if(fresh.status==='COMPLETED')break;
         let actionKey=null;const payload={};
@@ -1348,6 +1521,7 @@
         payload.action=actionKey;payload.expected_seq=fresh.events.length;
         currentTrial=(await trialPost(trialPath+'/'+encodeURIComponent(trial.id)+'/action',payload)).trial;
         if(currentTrial.waiting_node||currentTrial.failed_node)selectedTrialNode=currentTrial.waiting_node||currentTrial.failed_node;
+        syncAutoStages(currentTrial);
         trialMessage='自动推进中…第 '+steps+' 步 · '+trialLabels[currentTrial.status];
         if(onUpdate)onUpdate(currentTrial,trialMessage);
         await new Promise(resolve=>setTimeout(resolve,200));
@@ -1361,7 +1535,7 @@
     }
     async function generateDelivery(){
       await refreshTrials();
-      trialMessage='试运行已完成，正在调用真实模型生成前后端（约 30 秒）…';
+      trialMessage='试运行已完成，正在生成前后端（模型不可用时自动本地补跑，约 30 秒）…';
       if(tab==='trials')renderBody();
       const url=trialPath+'/'+encodeURIComponent(trial.id)+'/deliverable';
       let data;
@@ -1374,21 +1548,31 @@
       await loadDeliveryVersions(trial.id);
       const runtime=await trialPost(url+'/run',{}).catch(()=>null);
       if(runtime)currentDeliverable.runtime=runtime;
+      const modeNote=currentDeliverable?.mode==='local-fallback'
+        ?'本地规则补跑已完成'
+        :'源码已生成';
       trialMessage=runtime&&runtime.url
-        ?'已完成：源码已生成并自动启动，'+runtime.url
-        :'已完成：源码已生成，可在下方点「打开应用」启动。';
+        ?'已完成：'+modeNote+'并自动启动，'+runtime.url
+        :'已完成：'+modeNote+'，可在下方点「打开应用」启动。';
     }
     const autoButton=btn('一键跑通：推进到完成并生成源码',async()=>{
       if(autoBusy||deliveryBusy)return;
       autoBusy=true;trialBusy=true;trialMessage='正在自动推进试运行…';
+      resetAutoStages(trial);
       setRuntimeTrial(trial,null,true);renderBody();
       try{
         const result=await autoAdvance((t,msg)=>{
-          syncRuntimeTrial(t);trialMessage=msg;
+          syncRuntimeTrial(t);syncAutoStages(t);trialMessage=msg;
           if(tab==='trials')renderBody();
         });
-        if(result.status==='COMPLETED')await generateDelivery();
-      }catch(error){trialMessage='一键跑通失败：'+error.message;}
+        if(result.status==='COMPLETED'){
+          setAutoStage('delivery','active','正在生成前后端');
+          await generateDelivery();
+          setAutoStage('delivery','done',currentDeliverable?.mode||'已生成');
+          syncAutoStages(result);
+          setAutoStage('delivery','done',currentDeliverable?.mode||'已生成');
+        }
+      }catch(error){failActiveAutoStage(error.message);trialMessage='一键跑通失败：'+error.message;}
       finally{
         autoBusy=false;trialBusy=false;deliveryBusy=false;
         if(runtimeView)runtimeView.live=false;
@@ -1421,15 +1605,41 @@
         }));
       }
     }
-    if(trial.status==='COMPLETED'){
-      const deliverableButton=btn(currentDeliverable?.trial_id===trial.id?'查看源码与交付':'生成源码与交付',async()=>{
+    if(trial.status==='COMPLETED'&&currentDeliverable?.trial_id===trial.id){
+      bar.appendChild(btn('查看源码与交付',()=>{
+        const panel=document.querySelector('.st-run-audit');
+        panel?.scrollIntoView({behavior:'smooth',block:'start'});
+        trialMessage='已加载现有交付物，可在下方查看源码、版本和应用状态。';
+        renderBody();
+      },'st-primary'));
+      bar.appendChild(btn('按意见重新生成',()=>{
+        const area=document.querySelector('.st-run-audit textarea');
+        area?.scrollIntoView({behavior:'smooth',block:'center'});
+        area?.focus();
+        trialMessage='请在下方“调整产物”填写意见后提交。';
+        renderBody();
+      }));
+      const runtime=currentDeliverable.runtime||{};
+      bar.appendChild(btn(runtime.running?'停止应用':'启动应用',async()=>{
+        if(deliveryBusy)return;
+        deliveryBusy=true;renderBody();
+        try{
+          const base=trialPath+'/'+encodeURIComponent(trial.id)+'/deliverable';
+          const data=await trialPost(base+(runtime.running?'/stop':'/run'),{});
+          currentDeliverable.runtime=data;
+          trialMessage=data.running?'应用已启动：'+(data.url||''):'应用已停止';
+        }catch(error){trialMessage='应用操作失败：'+error.message;}
+        finally{deliveryBusy=false;renderBody();}
+      }));
+    }else if(trial.status==='COMPLETED'){
+      const deliverableButton=btn('生成源码与交付',async()=>{
         if(deliveryBusy)return;
         deliveryBusy=true;
         trialMessage='正在检查或生成完整前后端应用，请稍候…';
         renderBody();
         try{
-          let data;
           const url=trialPath+'/'+encodeURIComponent(trial.id)+'/deliverable';
+          let data;
           try{data=await liveRequest(url);}
           catch(error){
             if(!/尚未生成交付物/.test(error.message))throw error;
@@ -1437,8 +1647,8 @@
           }
           currentDeliverable=data.deliverable;
           await loadDeliveryVersions(trial.id);
-          const runtime=await trialPost(url+'/run',{}).catch(()=>null);
-          if(runtime)currentDeliverable.runtime=runtime;
+          const runtime=await liveRequest(url+'/run').catch(()=>null);
+          if(runtime&&currentDeliverable?.trial_id===trial.id)currentDeliverable.runtime=runtime;
           trialMessage='源码与交付已生成，可按说明直接启动。';
         }catch(error){trialMessage='生成交付物失败：'+error.message;}
         finally{deliveryBusy=false;renderBody();}
@@ -1655,6 +1865,8 @@
 
   function renderModels(){
     const p=E('div','studio-view');append(p,E('h3','','模型与 API 配置'),E('p','','在此维护非敏感模型配置。API Key 由后端 .env 或环境变量管理，不在网页输入、读取或保存密钥。模型配置不会自动写入后端。'));
+    const modeNote=E('p','','正在读取开发 Agent 运行模式…');p.appendChild(modeNote);
+    fetch('/api/studio/runtime-mode',{cache:'no-store'}).then(r=>r.json()).then(d=>{modeNote.textContent=(d.available?'真实模型可用':'本地规则补跑')+' · '+(d.reason||'');}).catch(e=>{modeNote.textContent='运行模式读取失败：'+e.message;});
     const form=E('div','st-model-grid st-form'),l=E('label','','模型服务商'),sel=E('select');
     const providers={'DeepSeek':['https://api.deepseek.com/v1','deepseek-chat'],'阿里云百炼':['https://dashscope.aliyuncs.com/compatible-mode/v1','qwen-plus'],'智谱 GLM':['https://open.bigmodel.cn/api/paas/v4','glm-4.5-flash'],'自定义 OpenAI 兼容':['','']};
     Object.keys(providers).forEach(k=>{const o=E('option','',k);o.value=k;sel.appendChild(o);});sel.value=profile.provider;append(l,sel);form.appendChild(l);

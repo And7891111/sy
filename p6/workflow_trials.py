@@ -20,6 +20,27 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+DEV_FALLBACK_ERROR_HINTS = (
+    "http 401", "http 402", "http 403", "http 429", "http 500",
+    "http 502", "http 503", "http 504", "模型网关", "配额",
+    "urlerror", "connection", "timeout", "timed out", "socket",
+)
+
+
+def is_dev_fallback_error(exc):
+    """判断是否是模型不可用/配额不足，可用本地规则安全补跑。"""
+    details = getattr(exc, "details", None)
+    if isinstance(details, dict) and details.get("status_code") in (401, 402, 403, 429, 500, 502, 503, 504):
+        return True
+    text = (type(exc).__name__ + ": " + str(exc)).lower()
+    return any(hint in text for hint in DEV_FALLBACK_ERROR_HINTS)
+
+
+def dev_agent_available():
+    """启动探测结果；显式关闭时返回 False，默认按可用处理。"""
+    return os.environ.get("P6_DEV_AGENT_AVAILABLE", "1") != "0"
+
+
 def encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -257,6 +278,16 @@ class WorkflowTrials:
                        (record["status"], now(), encode(record), trial_id))
             return record
 
+    def _local_dev_fallback(self, record, node_id, task, reason, error_type="", error=""):
+        node = record["nodes"][node_id]
+        evidence = ("开发 Agent 不可用（" + reason + "），已按本地规则补跑："
+                    "依赖已通过，角色与计划交付物已登记。")
+        node.update(status="PASSED", finished_at=now(), evidence=evidence)
+        record.pop("failed_node", None)
+        record["status"] = "RUNNING"
+        self.event(record, "DEV_FALLBACK", node_id, mode="local-rule", reason=reason,
+                   error_type=error_type, error=str(error)[:500])
+
     def advance(self, record):
         tasks = record["version"]["snapshot"]["tasks"]
         nodes = record["nodes"]
@@ -291,6 +322,9 @@ class WorkflowTrials:
                 continue
             evidence = "依赖已通过，角色与计划交付物已登记。"
             if task["role"] == "developer" and os.environ.get("P6_DEV_AGENT") == "1":
+                if not dev_agent_available():
+                    self._local_dev_fallback(record, key, task, "启动探测失败，已自动降级")
+                    continue
                 try:
                     from types import SimpleNamespace
                     from orchestrator.sandbox.dev_agent import DevAgent
@@ -337,12 +371,17 @@ class WorkflowTrials:
                     self.event(record, "NODE_CHECKED", key,
                                usage=dict(implementation.usage))
                 except Exception as exc:
+                    self.event(record, "DEV_FAILED", key,
+                               error_type=type(exc).__name__, error=str(exc))
+                    if is_dev_fallback_error(exc):
+                        self._local_dev_fallback(record, key, task,
+                                                 "模型网关拒绝或连接失败",
+                                                 type(exc).__name__, str(exc))
+                        continue
                     evidence = "开发 Agent 调用失败：" + type(exc).__name__ + ": " + str(exc)
                     node.update(status="FAILED", finished_at=now(), evidence=evidence)
                     record["failed_node"] = key
                     record["status"] = "FAILED"
-                    self.event(record, "DEV_FAILED", key,
-                               error_type=type(exc).__name__, error=str(exc))
                     break
             else:
                 node.update(status="PASSED", finished_at=now(), evidence=evidence)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -10,7 +11,7 @@ from http.server import ThreadingHTTPServer
 from orchestrator.core.events import EventType, RuntimeEvent
 from orchestrator.core.run_records import NodeOutcome, NodeRunRecord, RunOutcome, RunRecord
 
-from p6.api import make_handler
+from p6.api import make_handler, probe_dev_agent
 from p6.ingest import ingest_demo
 from p6.store import P6Store
 
@@ -170,3 +171,12 @@ def test_api_health_and_runs(tmp_path, monkeypatch):
         server.server_close()
         thread.join(timeout=5)
         store.close()
+
+
+def test_probe_dev_agent_sets_local_mode_without_env(monkeypatch):
+    monkeypatch.delenv("P6_DEV_AGENT", raising=False)
+    monkeypatch.setenv("P6_DEV_AGENT_AVAILABLE", "1")
+    status = probe_dev_agent()
+    assert status["available"] is False
+    assert status["mode"] == "local-rule"
+    assert os.environ["P6_DEV_AGENT_AVAILABLE"] == "0"

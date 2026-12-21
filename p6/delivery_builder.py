@@ -8,7 +8,11 @@ library and in-memory state.
 from __future__ import annotations
 
 import ast
+import base64
+import html
 import json
+import mimetypes
+import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -17,7 +21,8 @@ from typing import Any
 from orchestrator.sandbox.ai_client import AIClient
 from orchestrator.sandbox.exceptions import SandboxOutputFormatError
 
-from .delivery_smoke import smoke_test, wants_real_images
+from .delivery_smoke import needs_upload, smoke_test, wants_real_images
+from .workflow_trials import is_dev_fallback_error as is_model_unavailable_error
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DELIVERABLES_ROOT = PROJECT_ROOT / "artifacts" / "deliverables"
@@ -194,6 +199,379 @@ FRONTEND_SYSTEM = """你是开发 Agent，只生成静态前端页面。
 REMOTE_IMAGE_SYSTEM = """- 仅当需求明确要求真实图片/真实照片时生效：允许在 <img src> 中使用固定的 https:// 图片 URL，但不得引入外部 CSS/JS/字体或 CDN。
 - 每张远程图片必须写 onerror 回退到内联 SVG 卡通占位图，并为 <img> 提供中文 alt；远程图片必须与分类/条目一一对应，不得使用随机图片。
 - 图片 URL 固定写在前端代码中，不要在运行时向用户索取任意 URL；不要在后端抓取外部网页，避免 SSRF。"""
+
+LOCAL_APP_TEMPLATE = '''import argparse
+import base64
+import json
+import mimetypes
+import re
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+HOST = "127.0.0.1"
+PROJECT = __PROJECT__
+ITEMS = __ITEMS__
+UPLOAD_REQUIRED = __UPLOAD__
+UPLOAD_DIR = BASE_DIR / "uploads"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def _json(self, status, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _bytes(self, status, body, content_type):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _raw(self):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return b""
+        return self.rfile.read(length) if length else b""
+
+    def _save_upload(self, raw):
+        content_type = self.headers.get("Content-Type", "")
+        if "multipart/form-data" in content_type:
+            match = re.search(r"boundary=([^;]+)", content_type)
+            if not match:
+                return None
+            boundary = match.group(1).strip().strip('"')
+            for part in raw.split(("--" + boundary).encode()):
+                if b"filename=" not in part:
+                    continue
+                head, _, body = part.partition(b"\\r\\n\\r\\n")
+                data = body.rsplit(b"\\r\\n", 1)[0]
+                filename = re.search(br'filename="([^"]+)"', head)
+                original = filename.group(1).decode("utf-8", "replace") if filename else "upload.png"
+                suffix = Path(original).suffix or ".png"
+                saved = uuid.uuid4().hex + suffix
+                UPLOAD_DIR.mkdir(exist_ok=True)
+                (UPLOAD_DIR / saved).write_bytes(data)
+                return {"ok": True, "url": "/uploads/" + saved,
+                        "file": {"name": original, "saved": saved, "size": len(data)}}
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except Exception:
+            return None
+        content = payload.get("content") or payload.get("data") or ""
+        if not content:
+            return None
+        data = base64.b64decode(content.split(",", 1)[-1])
+        original = str(payload.get("filename") or "upload.png")
+        suffix = Path(original).suffix or ".png"
+        saved = uuid.uuid4().hex + suffix
+        UPLOAD_DIR.mkdir(exist_ok=True)
+        (UPLOAD_DIR / saved).write_bytes(data)
+        return {"ok": True, "url": "/uploads/" + saved,
+                "file": {"name": original, "saved": saved, "size": len(data)}}
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path in ("/", "/index.html"):
+            self._bytes(200, (BASE_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
+        elif path == "/api/config":
+            self._json(200, {"ok": True, "appName": PROJECT, "mode": "local-fallback",
+                             "itemCount": len(ITEMS), "uploadRequired": UPLOAD_REQUIRED})
+        elif path == "/api/items":
+            self._json(200, ITEMS)
+        elif path == "/api/requirements":
+            self._json(200, ITEMS)
+        elif path == "/api/uploads":
+            files = []
+            if UPLOAD_DIR.is_dir():
+                files = [{"name": item.name, "url": "/uploads/" + item.name}
+                         for item in sorted(UPLOAD_DIR.iterdir()) if item.is_file()]
+            self._json(200, files)
+        elif path.startswith("/uploads/"):
+            name = path.rsplit("/", 1)[-1]
+            candidate = (UPLOAD_DIR / name).resolve()
+            if candidate.parent != UPLOAD_DIR.resolve() or not candidate.is_file():
+                self._json(404, {"ok": False, "error": "文件不存在"})
+                return
+            content_type = mimetypes.guess_type(str(candidate))[0] or "application/octet-stream"
+            self._bytes(200, candidate.read_bytes(), content_type)
+        else:
+            self._json(404, {"ok": False, "error": "接口不存在"})
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        raw = self._raw()
+        if path == "/api/items":
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._json(400, {"ok": False, "error": "请求体必须是 JSON"})
+                return
+            title = str(payload.get("title") or "").strip()
+            if not title:
+                self._json(400, {"ok": False, "error": "标题必填"})
+                return
+            item = {"id": "ITEM-" + uuid.uuid4().hex[:8], "title": title,
+                    "acceptance": str(payload.get("acceptance") or "")}
+            ITEMS.append(item)
+            self._json(201, {"ok": True, "item": item})
+        elif path == "/api/upload":
+            saved = self._save_upload(raw)
+            if saved:
+                self._json(200, saved)
+            else:
+                self._json(400, {"ok": False, "error": "未收到有效文件"})
+        else:
+            self._json(404, {"ok": False, "error": "接口不存在"})
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=__PORT__)
+    args = parser.parse_args()
+    (BASE_DIR / "runtime.json").write_text(
+        json.dumps({"port": args.port, "url": "http://" + HOST + ":" + str(args.port) + "/"},
+                   ensure_ascii=False), encoding="utf-8")
+    ThreadingHTTPServer((HOST, args.port), Handler).serve_forever()
+'''
+
+LOCAL_INDEX_TEMPLATE = '''<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__PROJECT__</title>
+<style>
+:root{--main:__MAIN__;--dark:__DARK__;--bg:__BG__;--line:__LINE__;--muted:__MUTED__}
+*{box-sizing:border-box}body{margin:0;font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;background:var(--bg);color:var(--dark)}
+header{padding:28px 20px 18px;background:linear-gradient(180deg,var(--bg),#fff);border-bottom:1px solid var(--line)}
+.hero{max-width:980px;margin:auto;display:flex;gap:18px;align-items:center}.logo{width:60px;height:60px;border-radius:20px;background:linear-gradient(135deg,var(--main),var(--line));display:grid;place-items:center;font-size:30px}
+h1{margin:0;font-size:25px}h1 span{color:var(--main)}p{margin:8px 0;color:var(--muted);line-height:1.7}
+main{max-width:980px;margin:22px auto;padding:0 20px 50px}.panel{background:#fff;border:1.5px solid var(--line);border-radius:18px;padding:18px;box-shadow:0 10px 26px #173b5c0d;margin-bottom:18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:16px}.card{background:#fff;border:1.5px solid var(--line);border-radius:16px;overflow:hidden}.card img{width:100%;height:150px;object-fit:cover;display:block;background:var(--bg)}
+.card-body{padding:12px}.card h3{margin:0 0 6px;font-size:16px}.card small{color:var(--muted)}.tag{display:inline-block;padding:2px 9px;border-radius:999px;background:var(--bg);color:var(--main);font-size:11px;font-weight:800;margin-bottom:6px}
+button{border:1.5px solid var(--line);background:#fff;color:var(--dark);border-radius:12px;padding:9px 14px;font-weight:700;cursor:pointer}button.on{background:var(--main);color:#fff}button:disabled{opacity:.6;cursor:not-allowed}
+input{border:1.5px solid var(--line);border-radius:12px;padding:9px 12px;width:100%;max-width:320px}.note{font-size:12px;color:var(--muted);margin-top:12px}.empty{text-align:center;padding:30px;color:var(--muted)}
+</style>
+</head>
+<body>
+<section id="landing" style="display:__LANDING_DISPLAY__">
+<header><div class="hero"><div class="logo">__HERO_EMOJI__</div><div><h1>__PROJECT__</h1><p>欢迎来到 __PROJECT__，点击进入应用查看真实接口数据。</p></div></div></header>
+<div style="max-width:980px;margin:26px auto;padding:0 20px"><button id="enterApp" class="on">进入应用 →</button></div>
+</section>
+<main id="app" style="display:__APP_DISPLAY__">
+__APP_BACK__
+<section class="panel">
+  <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+    <input id="title" placeholder="输入标题后新增"><button id="add">新增条目</button>
+    __UPLOAD_HTML__
+    <button id="loading" disabled>加载中…</button>
+  </div>
+  <div class="note">生成模式：本地规则补跑（模型网关不可用时自动启用）。</div>
+</section>
+<section class="grid" id="grid"><img src="__IMAGE_URL__" onerror="fallback(this)" alt="__PROJECT__ 图片" style="display:none"><div class="empty">加载中…</div></section>
+</main>
+<script>
+const ITEMS=__ITEMS_JSON__;
+const UPLOAD=__UPLOAD__;
+function fallback(img){img.onerror=null;img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="260"><rect width="400" height="260" fill="#E8F4FF"/><text x="200" y="145" text-anchor="middle" font-size="64">✨</text></svg>');}
+async function load(){
+  const btn=document.getElementById('loading');btn.disabled=false;btn.textContent='加载中…';
+  try{
+    const [cfg,items]=await Promise.all([fetch('/api/config').then(r=>r.json()),fetch('/api/items').then(r=>r.json())]);
+    render(items);btn.textContent='已加载 '+cfg.itemCount+' 条';
+  }catch(e){btn.textContent='加载失败：'+e.message;}
+}
+function render(items){
+  const grid=document.getElementById('grid');
+  grid.innerHTML=items.length?items.map((x,i)=>'<article class="card"><span class="tag">条目 '+(i+1)+'</span><img src="__IMAGE_URL__" onerror="fallback(this)" alt="'+String(x.title||'').replace(/"/g,'&quot;')+'"><div class="card-body"><h3>'+String(x.title||'')+'</h3><small>'+String(x.acceptance||'')+'</small></div></article>').join(''):'<div class="panel empty">✨ 暂无条目</div>';
+}
+document.getElementById('add').onclick=async()=>{
+  const btn=document.getElementById('add');btn.disabled=true;
+  try{
+    const title=document.getElementById('title').value.trim();if(!title)throw Error('标题必填');
+    const res=await fetch('/api/items',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:title})});
+    const data=await res.json();if(!res.ok)throw Error(data.error||'新增失败');
+    document.getElementById('title').value='';await load();
+  }catch(e){alert('新增失败：'+e.message);}finally{btn.disabled=false;}
+};
+__UPLOAD_JS__
+__VIEW_JS__
+load();
+</script>
+</body>
+</html>
+'''
+
+
+LOCAL_REAL_IMAGE_URL = "https://images.unsplash.com/photo-1514888286974-6c03e2ca1dba?w=400&q=75"
+LOCAL_SVG_IMAGE = ("data:image/svg+xml;base64," + base64.b64encode(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="260">'
+    '<rect width="400" height="260" fill="#E8F4FF"/>'
+    '<text x="200" y="145" text-anchor="middle" font-size="64">✨</text></svg>'
+    .encode("utf-8")).decode("ascii"))
+
+LOCAL_THEMES = {
+    "blue": {"main": "#2F86D6", "dark": "#173B5C", "bg": "#F2F9FF", "line": "#CFE6F7", "muted": "#6B87A6", "emoji": "✨"},
+    "pink": {"main": "#D81B60", "dark": "#6B1F45", "bg": "#FFF0F6", "line": "#F8BBD0", "muted": "#9C5A78", "emoji": "🌸"},
+    "green": {"main": "#2FA36B", "dark": "#173B2C", "bg": "#F6FBF8", "line": "#D5EBDE", "muted": "#6B8A7A", "emoji": "🌿"},
+    "purple": {"main": "#7B1FA2", "dark": "#3E2450", "bg": "#F8F1FF", "line": "#E1CCF2", "muted": "#806A96", "emoji": "💜"},
+    "orange": {"main": "#E66A1F", "dark": "#5A3318", "bg": "#FFF8F0", "line": "#F7D9B8", "muted": "#98745A", "emoji": "🍊"},
+}
+
+
+def _theme_from_feedback(feedback: str) -> dict[str, str]:
+    text = (feedback or "").lower()
+    if any(word in text for word in ("粉色", "粉红", "pink", "少女")):
+        return LOCAL_THEMES["pink"]
+    if any(word in text for word in ("绿色", "青绿", "green")):
+        return LOCAL_THEMES["green"]
+    if any(word in text for word in ("紫色", "purple")):
+        return LOCAL_THEMES["purple"]
+    if any(word in text for word in ("橙色", "黄色", "orange", "暖色")):
+        return LOCAL_THEMES["orange"]
+    if any(word in text for word in ("蓝色", "浅蓝", "blue")):
+        return LOCAL_THEMES["blue"]
+    return LOCAL_THEMES["blue"]
+
+
+def _two_views_from_feedback(feedback: str) -> bool:
+    text = (feedback or "").lower()
+    return any(word in text for word in ("两个界面", "双界面", "界面跳转", "页面跳转", "入口页", "跳转到", "landing"))
+
+
+def _brief_project(brief: str) -> str:
+    for line in (brief or "").splitlines():
+        if line.startswith("项目名称："):
+            return line.split("：", 1)[1].strip() or "生成的应用"
+    return "生成的应用"
+
+
+def _brief_items(brief: str, project: str) -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
+    for line in (brief or "").splitlines():
+        matched = re.match(r"(REQ-\d+)\s+(.+?)\s*\|\s*验收：(.*)", line)
+        if matched:
+            items.append({"id": matched.group(1), "title": matched.group(2).strip(),
+                          "acceptance": matched.group(3).strip()[:180]})
+    if not items:
+        items.append({"id": "ITEM-001", "title": project,
+                      "acceptance": (brief or "可运行的最小原型").strip()[:180]})
+    return items[:12]
+
+
+def _local_sources(brief: str, port: int, real_images: bool,
+                   upload_required: bool, feedback: str = "") -> tuple[str, str]:
+    project = _brief_project(brief)
+    items = _brief_items(brief, project)
+    theme = _theme_from_feedback(feedback)
+    two_views = _two_views_from_feedback(feedback)
+    items_json = json.dumps(items, ensure_ascii=False)
+    app_source = (LOCAL_APP_TEMPLATE
+                  .replace("__PROJECT__", json.dumps(project, ensure_ascii=False))
+                  .replace("__ITEMS__", items_json)
+                  .replace("__PORT__", str(port))
+                  .replace("__UPLOAD__", "True" if upload_required else "False"))
+    upload_html = ('<input id="file" type="file" accept="image/*">'
+                   '<button id="upload">上传图片</button>') if upload_required else ""
+    upload_js = '''
+const fileInput=document.getElementById('file');
+if(fileInput){document.getElementById('upload').onclick=async()=>{
+  const btn=document.getElementById('upload');btn.disabled=true;
+  try{
+    if(!fileInput.files.length)throw Error('请先选择图片');
+    const fd=new FormData();fd.append('file',fileInput.files[0]);
+    const res=await fetch('/api/upload',{method:'POST',body:fd});
+    const data=await res.json();if(!res.ok)throw Error(data.error||'上传失败');
+    const preview=document.createElement('img');preview.src=data.url;preview.alt='上传预览';preview.style.maxWidth='160px';
+    document.querySelector('.panel').appendChild(preview);
+  }catch(e){alert('上传失败：'+e.message);}finally{btn.disabled=false;}
+};}
+''' if upload_required else ""
+    app_back = '<button id="backLanding" style="margin-bottom:12px">← 返回入口页</button>' if two_views else ""
+    view_js = '''
+document.getElementById('enterApp').onclick=()=>{document.getElementById('landing').style.display='none';document.getElementById('app').style.display='block';window.scrollTo(0,0);};
+document.getElementById('backLanding').onclick=()=>{document.getElementById('app').style.display='none';document.getElementById('landing').style.display='block';window.scrollTo(0,0);};
+''' if two_views else ""
+    index_source = (LOCAL_INDEX_TEMPLATE
+                    .replace("__PROJECT__", html.escape(project))
+                    .replace("__ITEMS_JSON__", items_json)
+                    .replace("__PORT__", str(port))
+                    .replace("__UPLOAD__", "true" if upload_required else "false")
+                    .replace("__UPLOAD_HTML__", upload_html)
+                    .replace("__UPLOAD_JS__", upload_js)
+                    .replace("__VIEW_JS__", view_js)
+                    .replace("__APP_BACK__", app_back)
+                    .replace("__LANDING_DISPLAY__", "block" if two_views else "none")
+                    .replace("__APP_DISPLAY__", "none" if two_views else "block")
+                    .replace("__HERO_EMOJI__", theme["emoji"])
+                    .replace("__MAIN__", theme["main"])
+                    .replace("__DARK__", theme["dark"])
+                    .replace("__BG__", theme["bg"])
+                    .replace("__LINE__", theme["line"])
+                    .replace("__MUTED__", theme["muted"])
+                    .replace("__IMAGE_URL__", LOCAL_REAL_IMAGE_URL if real_images else LOCAL_SVG_IMAGE))
+    return app_source, index_source
+
+
+def _archive_deliverable_version(root: Path, names: tuple[str, ...],
+                                 previous: dict[str, Any]) -> None:
+    versions_dir = root / "versions"
+    versions_dir.mkdir(exist_ok=True)
+    existing = [d for d in versions_dir.iterdir()
+                if d.is_dir() and d.name.startswith("v") and d.name[1:].isdigit()]
+    next_no = max([int(d.name[1:]) for d in existing], default=0) + 1
+    vdir = versions_dir / f"v{next_no}"
+    vdir.mkdir(exist_ok=True)
+    for name in names:
+        src = root / name
+        if src.is_file():
+            (vdir / name).write_bytes(src.read_bytes())
+    (vdir / "manifest.json").write_text(
+        json.dumps(previous, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _build_local_deliverable(trial: dict[str, Any], brief: str, project: str,
+                             port: int, root: Path, names: tuple[str, ...],
+                             feedback: str, reason: str) -> dict[str, Any]:
+    real_images = wants_real_images(brief)
+    upload_required = needs_upload(brief, "", "")
+    app_source, index_source = _local_sources(brief, port, real_images, upload_required, feedback)
+    marker = root / "manifest.json"
+    if feedback.strip() and marker.is_file():
+        _archive_deliverable_version(root, names, json.loads(marker.read_text(encoding="utf-8")))
+    (root / "app.py").write_text(app_source, encoding="utf-8")
+    (root / "index.html").write_text(index_source, encoding="utf-8")
+    (root / "README.md").write_text(_readme(project, app_source, port), encoding="utf-8")
+    smoke = smoke_test(root, port, brief=brief, require_real_images=real_images)
+    (root / "smoke.json").write_text(json.dumps(smoke, ensure_ascii=False, indent=2), encoding="utf-8")
+    if not smoke.get("ok"):
+        raise ValueError("本地规则补跑交付物未通过 smoke：" + str(smoke.get("error")))
+    manifest = {
+        "ok": True,
+        "trial_id": str(trial.get("id", "")),
+        "project": project,
+        "mode": "local-fallback",
+        "files": list(names),
+        "port": port,
+        "run": "python app.py",
+        "url": f"http://127.0.0.1:{port}/",
+        "brief": brief,
+        "smoke": smoke,
+        "feedback": reason + ("；用户意见：" + feedback.strip() if feedback.strip() else ""),
+        "current_version": "current",
+    }
+    marker.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return manifest
 
 
 def _extract_json(text: str) -> dict[str, Any]:
@@ -471,14 +849,20 @@ def build_deliverable(trial: dict[str, Any], feedback: str = "") -> dict[str, An
         return _refresh_deliverable(root, json.loads(marker.read_text(encoding="utf-8")))
 
     client = AIClient()
-    if client.mode != "real":
-        raise ValueError("生成交付物需要配置 LLM_API_KEY")
-
     brief = _brief_from_trial(trial)
     real_images = wants_real_images(brief)
     project = str(trial.get("version", {}).get("snapshot", {}).get("name") or "生成的应用")
     port = _allocate_port(trial_id)
     root.mkdir(parents=True, exist_ok=True)
+
+    local_reason = ""
+    if client.mode != "real":
+        local_reason = "未配置真实模型密钥，已自动使用本地规则补跑"
+    elif os.environ.get("P6_DEV_AGENT_AVAILABLE") == "0":
+        local_reason = "启动探测判定模型网关不可用，已自动使用本地规则补跑"
+    if local_reason:
+        return _build_local_deliverable(trial, brief, project, port, root, names,
+                                        feedback, local_reason)
 
     smoke: dict[str, Any] | None = None
     last_problem = ""
@@ -504,6 +888,12 @@ def build_deliverable(trial: dict[str, Any], feedback: str = "") -> dict[str, An
             failure_report = f"后端生成失败：{exc}。解决方案：降低产物复杂度，只输出单个合法 JSON 对象与可运行源码。"
             last_problem = str(exc)
             continue
+        except Exception as exc:
+            if is_model_unavailable_error(exc):
+                return _build_local_deliverable(trial, brief, project, port, root, names,
+                                                feedback,
+                                                "模型网关拒绝或连接失败，已自动使用本地规则补跑：" + str(exc)[:180])
+            raise
 
         frontend_prompt = (
             "请为下面的项目生成完整中文前端页面，并严格对接后端源码里的接口。\n"
@@ -524,6 +914,12 @@ def build_deliverable(trial: dict[str, Any], feedback: str = "") -> dict[str, An
             failure_report = f"前端生成失败：{exc}。解决方案：减少前端代码量，只输出单个合法 JSON 对象与完整 HTML。"
             last_problem = str(exc)
             continue
+        except Exception as exc:
+            if is_model_unavailable_error(exc):
+                return _build_local_deliverable(trial, brief, project, port, root, names,
+                                                feedback,
+                                                "模型网关拒绝或连接失败，已自动使用本地规则补跑：" + str(exc)[:180])
+            raise
         index_html = _ensure_file_fallback(index_html, port)
         app_py = _ensure_auto_port(_ensure_cors(app_py))
 

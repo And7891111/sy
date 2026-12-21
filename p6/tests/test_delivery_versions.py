@@ -4,6 +4,68 @@ import json
 from p6 import delivery_builder as db
 
 
+def test_build_deliverable_falls_back_to_local_rule(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DELIVERABLES_ROOT", tmp_path)
+    monkeypatch.setenv("P6_DEV_AGENT_AVAILABLE", "0")
+    trial = {
+        "id": "T-LOCAL",
+        "version": {"snapshot": {"name": "本地降级示例", "tasks": [
+            {"task_id": "DEV-001", "role": "developer", "title": "核心功能",
+             "acceptance_criteria": "可新增条目", "requirement_ids": ["REQ-001"]}
+        ]}},
+        "status": "COMPLETED",
+    }
+    manifest = db.build_deliverable(trial)
+    root = tmp_path / "T-LOCAL"
+    assert manifest["mode"] == "local-fallback"
+    assert manifest["smoke"]["ok"] is True
+    assert "本地规则补跑" in manifest["feedback"]
+    assert (root / "app.py").read_text(encoding="utf-8").startswith("import argparse")
+    assert "<html" in (root / "index.html").read_text(encoding="utf-8").lower()
+
+
+def test_local_fallback_supports_upload_requirement(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DELIVERABLES_ROOT", tmp_path)
+    monkeypatch.setenv("P6_DEV_AGENT_AVAILABLE", "0")
+    trial = {
+        "id": "T-UPLOAD",
+        "version": {"snapshot": {"name": "图片上传示例", "review_brief": {
+            "project_name": "图片上传示例",
+            "goal": "用户可上传图片并预览",
+            "requirements": [{"requirement_id": "REQ-001", "title": "上传图片",
+                              "acceptance_criteria": "上传真实图片后显示缩略图"}],
+        }}},
+        "status": "COMPLETED",
+    }
+    manifest = db.build_deliverable(trial)
+    root = tmp_path / "T-UPLOAD"
+    assert manifest["smoke"]["ok"] is True
+    assert 'type="file"' in (root / "index.html").read_text(encoding="utf-8")
+    assert "FormData" in (root / "index.html").read_text(encoding="utf-8")
+
+
+def test_local_fallback_applies_pink_theme_and_two_views(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DELIVERABLES_ROOT", tmp_path)
+    monkeypatch.setenv("P6_DEV_AGENT_AVAILABLE", "0")
+    trial = {
+        "id": "T-PINK",
+        "version": {"snapshot": {"name": "粉色界面示例", "review_brief": {
+            "project_name": "粉色界面示例",
+            "goal": "展示列表",
+            "requirements": [{"requirement_id": "REQ-001", "title": "列表展示",
+                              "acceptance_criteria": "能看到条目"}],
+        }}},
+        "status": "COMPLETED",
+    }
+    manifest = db.build_deliverable(trial, "要粉色主题，有两个界面要有界面跳转")
+    html = (tmp_path / "T-PINK" / "index.html").read_text(encoding="utf-8")
+    assert "#D81B60" in html
+    assert 'id="landing"' in html and 'id="app"' in html
+    assert "enterApp" in html and "backLanding" in html
+    assert manifest["mode"] == "local-fallback"
+    assert "用户意见" in manifest["feedback"]
+
+
 def _make_deliverable(root, trial_id, marker_text, index_text, app_text):
     d = root / trial_id
     d.mkdir(parents=True, exist_ok=True)
