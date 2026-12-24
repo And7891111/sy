@@ -421,6 +421,7 @@ class AIClient:
         temperature: float | None = None,
         timeout_s: float | None = None,
         json_mode: bool = False,
+        max_tokens: int | None = None,
     ) -> AIResponse:
         """调用一次模型；失败时抛契约内的沙箱异常并留下失败记录。"""
         profile = role_profile(role)
@@ -448,7 +449,8 @@ class AIClient:
             )
 
         max_tokens = (
-            _env_max_tokens(profile.role, self._env)
+            max_tokens
+            or _env_max_tokens(profile.role, self._env)
             or profile.max_tokens
             or self.config.max_tokens
         )
@@ -557,6 +559,7 @@ class AIClient:
         system: str | None = None,
         timeout_s: float | None = None,
         format_retries: int = 1,
+        max_tokens: int | None = None,
     ) -> tuple[AIResponse, Mapping[str, Any]]:
         """要求模型返回 JSON；格式非法按 E04 即时重试一次后仍失败才抛出。
 
@@ -573,6 +576,7 @@ class AIClient:
                     system=system,
                     timeout_s=timeout_s,
                     json_mode=True,
+                    max_tokens=max_tokens,
                 )
                 last_call_id = response.call_id
                 return response, _extract_json(response.content)

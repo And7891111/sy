@@ -322,6 +322,9 @@ def test_dev_agent_quota_error_falls_back_to_local_rule(tmp_path, monkeypatch):
     node = record["nodes"]["A"]
     assert node["status"] == "PASSED"
     assert "本地规则补跑" in node["evidence"]
+    assert node["verification"]["level"] == "L1"
+    assert node["verification"]["mode"] == "local-rule"
+    assert node["verification"]["unverified_scopes"]
     assert record["status"] != "FAILED"
     types = [event["type"] for event in record["events"]]
     assert "DEV_FAILED" in types and "DEV_FALLBACK" in types

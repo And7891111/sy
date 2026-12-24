@@ -90,6 +90,46 @@ def validate_graph(graph):
 REVIEW_ROLES = {"requirement": "product", "architect": "architect",
                 "decomposer": "pm", "quality-gate": "quality", "qa": "quality"}
 
+VERIFICATION_LEVELS = ("L1", "L2", "L3")
+LEVEL_LABELS = {"L1": "静态/规则", "L2": "真实执行与接口", "L3": "独立业务验收"}
+
+
+def classify_node(node, events=None):
+    """按节点已有证据给出诚实验收等级与未验证范围，不含业务假设。"""
+    if not isinstance(node, dict):
+        return {"level": "L1", "mode": "local-rule", "unverified_scopes": ["节点证据缺失"]}
+    evidence = str(node.get("evidence") or "")
+    event_types = {item.get("type") for item in (events or []) if isinstance(item, dict)}
+    implementation = node.get("implementation") or {}
+    gate = node.get("gate") or {}
+    attempts = node.get("test_attempts") or []
+    passed_attempts = [item for item in attempts if item.get("passed")]
+
+    if ("DEV_FALLBACK" in event_types or "本地规则补跑" in evidence
+            or implementation.get("mode") == "local-rule"):
+        return {"level": "L1", "mode": "local-rule",
+                "unverified_scopes": ["真实开发产物", "业务验收"]}
+
+    if gate.get("decision"):
+        if gate.get("evidence_refs"):
+            return {"level": "L3", "mode": "human", "unverified_scopes": []}
+        return {"level": "L2", "mode": "human", "unverified_scopes": ["人工签收证据"]}
+
+    if passed_attempts:
+        scopes = []
+        for attempt in passed_attempts:
+            for case in attempt.get("cases") or []:
+                if case.get("scope") == "compile-only":
+                    label = "工作区业务测试（未附带测试文件）"
+                    if label not in scopes:
+                        scopes.append(label)
+        return {"level": "L2", "mode": "real", "unverified_scopes": scopes}
+
+    if implementation.get("mode") == "real":
+        return {"level": "L2", "mode": "real", "unverified_scopes": ["工作区测试"]}
+
+    return {"level": "L1", "mode": "local-rule", "unverified_scopes": ["实际代码实现"]}
+
 
 class WorkflowTrials:
     def __init__(self, db_path):
@@ -164,6 +204,12 @@ class WorkflowTrials:
         record["events"].append({"seq": len(record["events"]) + 1, "time": now(),
                                  "type": kind, "node_id": node_id, **details})
 
+    @staticmethod
+    def _mark_verification(record, node_id):
+        node = record["nodes"].get(node_id)
+        if isinstance(node, dict):
+            node["verification"] = classify_node(node, record["events"])
+
     def create_trial(self, version_id, fixture="healthy"):
         if not isinstance(version_id, str):
             raise ValueError("请选择锁定版本")
@@ -218,19 +264,25 @@ class WorkflowTrials:
                 trial_id, record["version_id"], node_id
             ):
                 raise ValueError("评审与当前运行节点不匹配")
+            if context.get("version_digest") != record["digest"]:
+                raise ValueError("评审与当前版本摘要不匹配")
             node = record["nodes"][node_id]
             evidence = node.setdefault("reviews", [])
             if any(item["review_id"] == review["review_id"] for item in evidence):
                 return record
-            evidence.append({key: review.get(key) for key in
-                             ("review_id", "role", "status", "model", "duration_ms", "usage", "result", "error")})
+            item = {key: review.get(key) for key in
+                    ("review_id", "role", "status", "model", "duration_ms",
+                     "usage", "result", "error")}
+            item["version_digest"] = context.get("version_digest")
+            evidence.append(item)
             self.event(record, "MODEL_REVIEW_RECORDED", node_id, review_id=review["review_id"],
                        outcome=review["status"])
             db.execute("UPDATE workflow_trials SET updated_at=?, record=? WHERE id=?",
                        (now(), encode(record), trial_id))
             return record
 
-    def act(self, trial_id, action, expected_seq, fixture=None):
+    def act(self, trial_id, action, expected_seq, fixture=None,
+            *, operator=None, comment=None, evidence_refs=None, challenge_id=None):
         with self.transaction() as db:
             row = db.execute("SELECT record FROM workflow_trials WHERE id=?", (trial_id,)).fetchone()
             if row is None:
@@ -247,22 +299,43 @@ class WorkflowTrials:
                 self.event(record, "RESUMED")
             elif action in ("approve", "reject") and status == "WAITING_HUMAN":
                 key = record.pop("waiting_node")
+                if record.get("require_gate_challenge"):
+                    expected = (record.get("gate_challenges") or {}).get(key)
+                    consumed = record.setdefault("consumed_challenges", [])
+                    if not challenge_id or challenge_id != expected or challenge_id in consumed:
+                        raise ValueError("人工门禁缺少有效的一次性确认令牌")
+                    consumed.append(challenge_id)
+                if evidence_refs is not None and (
+                    not isinstance(evidence_refs, list)
+                    or not all(isinstance(item, str) for item in evidence_refs)
+                ):
+                    raise ValueError("证据引用须为字符串数组")
                 accepted = action == "approve"
+                gate = {"decision": action, "operator": operator, "comment": comment,
+                        "evidence_refs": evidence_refs, "decided_at": now(),
+                        "challenge_id": challenge_id}
                 record["nodes"][key].update(status="PASSED" if accepted else "REJECTED",
-                                             finished_at=now())
+                                             finished_at=now(), gate=gate)
                 record["status"] = "RUNNING" if accepted else "REJECTED"
-                self.event(record, "APPROVED" if accepted else "REJECTED", key)
+                gate_details = {name: value for name, value in (
+                    ("operator", operator), ("comment", comment),
+                    ("evidence_refs", evidence_refs), ("challenge_id", challenge_id),
+                ) if value is not None}
+                self.event(record, "APPROVED" if accepted else "REJECTED", key, **gate_details)
+                self._mark_verification(record, key)
             elif action == "retry_test" and status == "FAILED_TEST":
                 if fixture not in FIXTURES:
                     raise ValueError("请选择测试数据集")
                 key = record["failed_node"]
                 self.event(record, "TEST_RETRY", key, fixture=fixture)
                 self.run_test(record, key, fixture)
+                self._mark_verification(record, key)
             elif action == "retry_dev" and status == "FAILED":
                 key = record["failed_node"]
                 node = record["nodes"][key]
                 node["status"] = "PENDING"
                 node.pop("implementation", None)
+                node.pop("verification", None)
                 record.pop("failed_node", None)
                 record["status"] = "RUNNING"
                 self.event(record, "DEV_RETRY", key)
@@ -286,7 +359,8 @@ class WorkflowTrials:
         record.pop("failed_node", None)
         record["status"] = "RUNNING"
         self.event(record, "DEV_FALLBACK", node_id, mode="local-rule", reason=reason,
-                   error_type=error_type, error=str(error)[:500])
+                   error_type=error_type, error=str(error)[:500], verification_level="L1")
+        self._mark_verification(record, node_id)
 
     def advance(self, record):
         tasks = record["version"]["snapshot"]["tasks"]
@@ -304,7 +378,9 @@ class WorkflowTrials:
                 node["status"] = "WAITING_HUMAN"
                 record["status"] = "WAITING_HUMAN"
                 record["waiting_node"] = key
-                self.event(record, "HUMAN_GATE", key)
+                challenge_id = uuid4().hex
+                record.setdefault("gate_challenges", {})[key] = challenge_id
+                self.event(record, "HUMAN_GATE", key, challenge_id=challenge_id)
                 break
             if task["role"] == "tester" or task.get("test_suite") == SUITE_ID:
                 if task.get("test_suite") == SUITE_ID:
@@ -370,6 +446,7 @@ class WorkflowTrials:
                     node.update(status="PASSED", finished_at=now(), evidence=evidence)
                     self.event(record, "NODE_CHECKED", key,
                                usage=dict(implementation.usage))
+                    self._mark_verification(record, key)
                 except Exception as exc:
                     self.event(record, "DEV_FAILED", key,
                                error_type=type(exc).__name__, error=str(exc))
@@ -386,7 +463,7 @@ class WorkflowTrials:
             else:
                 node.update(status="PASSED", finished_at=now(), evidence=evidence)
                 self.event(record, "NODE_CHECKED", key)
-
+                self._mark_verification(record, key)
 
     def run_test(self, record, node_id, fixture):
         node = record["nodes"][node_id]
@@ -406,6 +483,7 @@ class WorkflowTrials:
         else:
             record["failed_node"] = node_id
             record["status"] = "FAILED_TEST"
+        self._mark_verification(record, node_id)
 
     def run_workspace_test(self, record, node_id, workspace_ref):
         """对开发产物工作区跑真实编译与 pytest，不写假绿灯。"""
@@ -436,6 +514,7 @@ class WorkflowTrials:
         else:
             record["failed_node"] = node_id
             record["status"] = "FAILED_TEST"
+        self._mark_verification(record, node_id)
 
 
 def render_trial_log(trial):
@@ -485,6 +564,11 @@ def render_trial_log(trial):
             "started=" + str(node.get("started_at") or "-"),
             "finished=" + str(node.get("finished_at") or "-"),
         ]))
+        verification = (node.get("verification") if isinstance(node.get("verification"), dict)
+                        else classify_node(node, trial.get("events")))
+        lines.append("  verification=" + str(verification.get("level")) +
+                     "(mode=" + str(verification.get("mode")) + ")" +
+                     " unverified=" + encode(verification.get("unverified_scopes") or []))
         if node.get("evidence"):
             lines.append("  evidence=" + str(node["evidence"]).replace("\n", " "))
         implementation = node.get("implementation") or {}
@@ -521,6 +605,15 @@ def render_trial_log(trial):
                 lines.append("    finding=" + encode(finding))
 
     passed = sum(1 for node in nodes.values() if node.get("status") == "PASSED")
+    unverified = []
+    for task in tasks:
+        node = nodes.get(task.get("task_id")) or {}
+        verification = (node.get("verification") if isinstance(node.get("verification"), dict)
+                        else classify_node(node, trial.get("events")))
+        for scope in verification.get("unverified_scopes") or []:
+            item = str(task.get("task_id")) + ":" + str(scope)
+            if item not in unverified:
+                unverified.append(item)
     lines.extend([
         "",
         "[SUMMARY]",
@@ -529,6 +622,7 @@ def render_trial_log(trial):
         "events=" + str(len(trial.get("events") or [])),
         "waiting_node=" + str(trial.get("waiting_node") or ""),
         "failed_node=" + str(trial.get("failed_node") or ""),
+        "unverified_scopes=" + encode(unverified),
         "",
     ])
     return "\n".join(lines)

@@ -194,6 +194,18 @@ def test_max_tokens_can_be_overridden_by_backend_env():
     assert transport.calls[-1][3]["max_tokens"] == role_profile("product").max_tokens
 
 
+def test_call_json_explicit_max_tokens_overrides_role_default():
+    body = {
+        "choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}],
+        "usage": {},
+    }
+    client = _client(body)
+
+    client.call_json("developer", "产出代码", max_tokens=32768)
+
+    assert client._transport.calls[-1][3]["max_tokens"] == 32768
+
+
 def test_call_json_retries_format_error_once():
     """E04 属可重试错误：格式断裂时重试一次，成功后不再请求。"""
     bodies = [

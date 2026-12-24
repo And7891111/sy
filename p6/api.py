@@ -7,6 +7,7 @@ single command without installing npm dependencies.
 
 from __future__ import annotations
 
+import base64
 import json
 import mimetypes
 import os
@@ -20,6 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 
+from .asr import transcribe_audio
 from .delivery_builder import build_deliverable, read_deliverable, list_versions, rollback_deliverable
 from .delivery_runner import start as start_deliverable
 from .delivery_runner import status as deliverable_status
@@ -45,12 +47,35 @@ RUNTIME_MODEL_STATUS: dict[str, Any] = {
 }
 
 
+def _auto_enable_dev_agent() -> None:
+    """未显式设置 P6_DEV_AGENT 时，按项目 .env 的模型配置自动开启真实开发 Agent。
+
+    设置 ``P6_DEV_AGENT=0`` 或 ``P6_DEV_AGENT_AUTO=0`` 可关闭自动启用；
+    真实模型探测失败时仍由 probe_dev_agent 自动降级到本地规则。
+    """
+    if os.environ.get("P6_DEV_AGENT") is not None:
+        return
+    if os.environ.get("P6_DEV_AGENT_AUTO", "1").strip() == "0":
+        return
+    try:
+        from orchestrator.sandbox.ai_client import AIClient, _load_dotenv
+
+        file_env = _load_dotenv(PROJECT_ROOT / ".env")
+        if file_env.get("P6_DEV_AGENT") in ("0", "false", "False"):
+            return
+        if AIClient().mode == "real":
+            os.environ["P6_DEV_AGENT"] = "1"
+    except Exception:
+        pass
+
+
 def probe_dev_agent() -> dict[str, Any]:
     """启动时探测模型网关；不可用时自动切到本地规则补跑。"""
     global RUNTIME_MODEL_STATUS
+    _auto_enable_dev_agent()
     status: dict[str, Any] = {"available": False, "mode": "local-rule", "reason": ""}
     if os.environ.get("P6_DEV_AGENT") != "1":
-        status["reason"] = "未启用真实开发 Agent（P6_DEV_AGENT 未设置为 1）"
+        status["reason"] = "未启用真实开发 Agent（P6_DEV_AGENT 未设置为 1；可设置 P6_DEV_AGENT_AUTO=0 关闭自动启用）"
     elif os.environ.get("P6_DEV_AGENT_AUTO_FALLBACK") == "0":
         status["available"] = True
         status["mode"] = "real"
@@ -526,6 +551,28 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
                 self._send_error(400, str(exc))
                 return
 
+            # --- 本地离线语音转写（faster-whisper，不依赖浏览器语音服务） ---
+            if path == "/api/transcribe":
+                audio = body.get("audio")
+                if not isinstance(audio, str) or not audio.strip():
+                    self._send_error(400, "缺少音频数据，请重新录音")
+                    return
+                try:
+                    raw = base64.b64decode(audio.split(",", 1)[-1], validate=True)
+                except Exception:
+                    self._send_error(400, "音频编码无效")
+                    return
+                try:
+                    result = transcribe_audio(raw, str(body.get("filename") or "voice.webm"))
+                except (ValueError, RuntimeError) as exc:
+                    self._send_error(422, str(exc))
+                    return
+                except Exception as exc:
+                    self._send_error(500, f"语音识别失败：{type(exc).__name__}: {str(exc)[:180]}")
+                    return
+                self._send_json(200, {"ok": True, **result})
+                return
+
             # --- Agent 讨论生成规格 POST（从 Submission 移植） ---
             if path == "/api/final/discussions":
                 self._send_json(202, discussions.start(body))
@@ -554,7 +601,10 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
                 self._send_json(202, discussions.retry(path.split("/")[-2]))
                 return
             if path.startswith("/api/final/discussions/") and path.endswith("/confirm-design"):
-                self._send_json(200, discussions.confirm_design(path.split("/")[-2], body))
+                try:
+                    self._send_json(200, discussions.confirm_design(path.split("/")[-2], body))
+                except ValueError as exc:
+                    self._send_error(422, str(exc))
                 return
             if path.startswith("/api/final/discussions/") and path.endswith("/draft"):
                 graph = body.get("graph")
@@ -679,7 +729,11 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
                         self._send_json(200, {"ok": True, "trial": record})
                         return
                     if path.startswith("/api/studio/workflow-trials/") and path.endswith("/action"):
-                        record = workflow_trials.act(path.split("/")[-2], body.get("action"), body.get("expected_seq"), body.get("fixture"))
+                        record = workflow_trials.act(
+                            path.split("/")[-2], body.get("action"), body.get("expected_seq"), body.get("fixture"),
+                            operator=body.get("operator"), comment=body.get("comment"),
+                            evidence_refs=body.get("evidence_refs"), challenge_id=body.get("challenge_id"),
+                        )
                         self._send_json(200, {"ok": True, "trial": record})
                         return
                     if path == "/api/studio/review":

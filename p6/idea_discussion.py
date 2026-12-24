@@ -106,10 +106,17 @@ def _consensus_fields(outcome):
         if aid:
             row["acceptance_id"] = aid[:40]
         return row
+    questions = _items(outcome.get("open_questions"), 0, 8, "待澄清问题")
+    recommendations = _items(outcome.get("recommendations"), 0, 8, "推荐方案")
+    # 推荐方案按问题数补齐，保证与 open_questions 一一对应
+    default_rec = "按当前讨论结论处理：采用一期最小范围，未确认的扩展留待下一版；不引入讨论之外的新功能。"
+    while len(recommendations) < len(questions):
+        recommendations.append(default_rec)
     return {"title": _text(outcome.get("title"), "项目标题", 160)[:100],
             "requirements": [_req(item) for item in requirements],
             "decisions": _items(outcome.get("decisions"), 1, 8, "取舍结论"),
-            "open_questions": _items(outcome.get("open_questions"), 0, 8, "待澄清问题")}
+            "open_questions": questions,
+            "recommendations": recommendations[:len(questions)]}
 
 
 def _apply_feedback(requirements, feedback):
@@ -283,8 +290,8 @@ class IdeaDiscussions:
             if not isinstance(brief, dict):
                 raise ValueError("brief 必须是 JSON 对象")
             rows = brief.get("requirements")
-            if not isinstance(rows, list) or not 1 <= len(rows) <= 12:
-                raise ValueError("brief 需要 1–12 条需求")
+            if not isinstance(rows, list) or not 1 <= len(rows) <= 30:
+                raise ValueError("brief 需要 1–30 条需求")
             for row in rows:
                 if not isinstance(row, dict) or not str(row.get("title") or "").strip() or not str(row.get("acceptance_criteria") or "").strip():
                     raise ValueError("brief 的需求缺少标题或验收条件")
@@ -439,16 +446,21 @@ class IdeaDiscussions:
                 consensus = self._validated_call(client, "pm",
                     '读取提案和互评，确定一期产品范围。给出 2–6 条具体验收需求，1–8 条取舍结论，'
                     '以及 0–8 条待澄清问题。缺少信息放到 open_questions，不能假装用户已确认。'
+                    '每条 open_questions 必须在 recommendations 里给出一条明确、可执行的推荐答案（与问题一一对应、顺序一致），'
+                    '便于用户直接采纳；推荐应取一期最小范围、保守稳妥的默认决定。'
                     '格式示例 {"title":"项目名称","requirements":[{"title":"需求一","acceptance":"验收一"},'
-                    '{"title":"需求二","acceptance":"验收二"}],"decisions":["取舍结论"],"open_questions":[]}。',
+                    '{"title":"需求二","acceptance":"验收二"}],"decisions":["取舍结论"],'
+                    '"open_questions":["问题一？"],"recommendations":["推荐方案一"]}。',
                     {**context, "proposals": proposals, "critiques": critiques}, _consensus_fields)
             else:
                 outcome = {"title": idea, "requirements": [
                     {"title": title, "acceptance": ac} for title, ac in _offline_features(idea)],
                     "decisions": [item["suggestion"] for item in critiques],
-                    "open_questions": ["目标用户与一期边界由需求确认人确认，未确认的扩展留待下一版。"]}
+                    "open_questions": ["目标用户与一期边界由需求确认人确认，未确认的扩展留待下一版。"],
+                    "recommendations": ["按当前需求描述中的目标用户与一期范围执行；未明确写出的扩展功能留待下一版，不纳入本期。"]}
                 if previous:
                     outcome["open_questions"].append("本地规则请人工核对退回意见：" + record["feedback"][:200])
+                    outcome["recommendations"].append("按退回意见收窄本期范围，仅修正明确提到的问题，其余保持上一版决定。")
                 consensus = _consensus_fields(outcome)
             if brief:
                 # 讨论基于「项目输入」的需求展开，共识收敛回带 REQ-x / AC-x 编号的需求，

@@ -10,6 +10,7 @@ from typing import Sequence
 
 from .api import DEFAULT_PORT, serve
 from .ingest import ingest_demo
+from .readiness import check_submission
 from .store import P6Store
 from .verify import verify_p6
 
@@ -36,6 +37,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     verify_cmd = sub.add_parser("verify", help="自检 P6 持久化与 demo 摄入")
     verify_cmd.add_argument("--db", default=None)
+
+    readiness_cmd = sub.add_parser("readiness", help="检查课程大作业送检材料与证据")
+    readiness_cmd.add_argument("--root", default=None)
 
     sub.add_parser("package", help="生成 P6 发布包")
 
@@ -66,6 +70,13 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     if args.command == "verify":
         _print(verify_p6(args.db))
+        return
+
+    if args.command == "readiness":
+        result = check_submission(args.root) if args.root else check_submission()
+        _print(result)
+        if not result["ok"]:
+            raise SystemExit(1)
         return
 
     if args.command == "package":

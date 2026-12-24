@@ -147,8 +147,8 @@ class StudioReviews:
             raise ValueError("Missing project brief")
         name, brief_id = str(brief.get("project_name","")).strip(), str(brief.get("brief_id","")).strip()
         req = brief.get("requirements", [])
-        if not name or not brief_id or not isinstance(req,list) or not 1 <= len(req) <= 12:
-            raise ValueError("Project name, brief ID and 1–12 requirements are required")
+        if not name or not brief_id or not isinstance(req,list) or not 1 <= len(req) <= 30:
+            raise ValueError("Project name, brief ID and 1–30 requirements are required")
         # Explicit field allowlist: no arbitrary messages, API keys or tool configs.
         sanitized = {k:str(brief.get(k,""))[:2000] for k in
                     ("project_name","brief_id","goal","target_users","constraints","template_id","template_version")}

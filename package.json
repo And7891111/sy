@@ -9,6 +9,7 @@
     "test": "node --test",
     "p6:serve": "python -m p6 serve --port 3000",
     "p6:verify": "python -m p6 verify",
+    "p6:readiness": "python -m p6 readiness",
     "p6:package": "python scripts/package_release.py"
   },
   "keywords": [],

@@ -91,8 +91,8 @@ def generate_spec_from_brief(brief):
         raise ValueError("缺少项目 brief")
     title = str(brief.get("project_name") or "").strip()
     reqs = brief.get("requirements")
-    if not title or not isinstance(reqs, list) or not 1 <= len(reqs) <= 12:
-        raise ValueError("项目 brief 需包含名称和 1–12 条需求")
+    if not title or not isinstance(reqs, list) or not 1 <= len(reqs) <= 30:
+        raise ValueError("项目 brief 需包含名称和 1–30 条需求")
     clean = []
     for item in reqs:
         if not isinstance(item, dict):
@@ -133,6 +133,12 @@ def generate_spec_from_brief(brief):
                      + (f"目标是{goals}。" if goals else "")
                      + (f"面向{users}。" if users else "")
                      + (f"边界与约束：{constraints}。" if constraints else ""))
+    # 待澄清问题的逐项确认结论，原样写入 Spec 便于追溯（不依赖模型是否可用）
+    clarifications = brief.get("clarifications")
+    if isinstance(clarifications, list):
+        clarifications = [str(c).strip() for c in clarifications if str(c).strip()][:32]
+    else:
+        clarifications = []
     spec["context"].update({
         "brief_id": brief_id,
         "project_goal": goals,
@@ -141,6 +147,7 @@ def generate_spec_from_brief(brief):
         "template_version": str(brief.get("template_version") or ""),
         "spec_mode": "local",
         "spec_summary": local_summary[:1200],
+        "clarifications": clarifications,
     })
     config = AIConfig.from_env()
     if config.api_key:

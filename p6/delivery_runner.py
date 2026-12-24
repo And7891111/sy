@@ -47,6 +47,19 @@ def _port_open(port: int, timeout: float = 0.4) -> bool:
         return False
 
 
+def _pid_alive(pid: int) -> bool:
+    """判断 runtime.json 记录的进程是否仍存在。"""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
 def _manifest(root: Path) -> dict[str, Any]:
     return _read_json(root / "manifest.json")
 
@@ -56,12 +69,18 @@ def status(trial_id: str) -> dict[str, Any]:
     root = _root(trial_id)
     runtime = _read_json(root / RUNTIME_FILE)
     port = runtime.get("port")
-    running = isinstance(port, int) and _port_open(port)
+    pid = runtime.get("pid")
+    has_pid = isinstance(pid, int) and pid > 0
+    port_open = isinstance(port, int) and _port_open(port)
+    stale = has_pid and port_open and not _pid_alive(pid)
+    running = port_open and (not has_pid or _pid_alive(pid))
     manifest = _manifest(root)
     return {
         "ok": True,
         "trial_id": trial_id,
         "running": running,
+        "stale": stale,
+        "pid": pid if running else None,
         "port": port if running else None,
         "url": runtime.get("url") if running else None,
         "preferred_port": manifest.get("port"),

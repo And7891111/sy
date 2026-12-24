@@ -173,10 +173,29 @@ def test_api_health_and_runs(tmp_path, monkeypatch):
         store.close()
 
 
-def test_probe_dev_agent_sets_local_mode_without_env(monkeypatch):
-    monkeypatch.delenv("P6_DEV_AGENT", raising=False)
+def test_probe_dev_agent_sets_local_mode_when_disabled(monkeypatch):
+    monkeypatch.setenv("P6_DEV_AGENT", "0")
     monkeypatch.setenv("P6_DEV_AGENT_AVAILABLE", "1")
     status = probe_dev_agent()
     assert status["available"] is False
     assert status["mode"] == "local-rule"
     assert os.environ["P6_DEV_AGENT_AVAILABLE"] == "0"
+
+
+def test_probe_dev_agent_auto_enables_with_configured_key(monkeypatch):
+    import orchestrator.sandbox.ai_client as ai_client
+
+    class FakeClient:
+        mode = "real"
+
+        def call(self, *args, **kwargs):
+            return "OK"
+
+    monkeypatch.delenv("P6_DEV_AGENT", raising=False)
+    monkeypatch.delenv("P6_DEV_AGENT_AUTO", raising=False)
+    monkeypatch.setattr(ai_client, "_load_dotenv", lambda *a, **k: {"LLM_API_KEY": "sk-test"})
+    monkeypatch.setattr(ai_client, "AIClient", FakeClient)
+    status = probe_dev_agent()
+    assert os.environ["P6_DEV_AGENT"] == "1"
+    assert status["available"] is True
+    assert status["mode"] == "real"

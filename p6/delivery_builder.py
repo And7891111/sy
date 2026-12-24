@@ -597,8 +597,19 @@ def _normalize_payload(payload: Any, required: tuple[str, ...]) -> dict[str, Any
     return data
 
 
+def _delivery_max_tokens() -> int:
+    """完整前后端产物远超普通代码补丁，单独放宽输出额度。"""
+    try:
+        value = int(os.environ.get("P6_DELIVERY_MAX_TOKENS", "32768"))
+    except (TypeError, ValueError):
+        value = 32768
+    return max(4096, value)
+
+
 def _call_field(client: AIClient, field: str, system: str, prompt: str) -> str:
-    _, payload = client.call_json("developer", prompt, system=system, timeout_s=240)
+    _, payload = client.call_json(
+        "developer", prompt, system=system, timeout_s=240,
+        max_tokens=_delivery_max_tokens())
     return _normalize_payload(payload, (field,))[field]
 
 
@@ -627,11 +638,23 @@ def _validate_backend(app_py: str) -> None:
         raise ValueError(f"生成的 app.py 语法错误：{exc.msg}") from exc
 
 
-def _validate_frontend(index_html: str, *, require_real_images: bool = False) -> None:
+def _wants_game_canvas(brief: str, project: str = "") -> bool:
+    """识别需要实时 2D 渲染与键盘操作的游戏类项目，避免套用管理后台模板。"""
+    text = (brief + " " + project).lower()
+    keywords = ("游戏", "闯关", "双人", "关卡", "角色", "渲染", "2d", "canvas", "game", "platformer")
+    return sum(1 for k in keywords if k in text) >= 2
+
+
+def _validate_frontend(index_html: str, *, require_real_images: bool = False,
+                       require_canvas: bool = False) -> None:
     if "<html" not in index_html.lower() or "<style" not in index_html.lower():
         raise ValueError("生成的前端不是完整的独立页面")
     if "<script" not in index_html.lower() or "fetch(" not in index_html:
         raise ValueError("生成的前端没有调用后端接口")
+    if require_canvas:
+        lower = index_html.lower()
+        if "<canvas" not in lower or "keydown" not in lower or "requestanimationframe" not in lower:
+            raise ValueError("游戏类前端缺少 <canvas> 2D 实时渲染、键盘控制或 requestAnimationFrame 主循环")
     # 交互完整性门禁：避免生成"看起来能点、实际没反馈"的页面（如认领提交后无任何提示）
     feedback_signals = ("catch(", ".error", "错误", "失败", "提示")
     if not any(signal in index_html for signal in feedback_signals):
@@ -852,6 +875,7 @@ def build_deliverable(trial: dict[str, Any], feedback: str = "") -> dict[str, An
     brief = _brief_from_trial(trial)
     real_images = wants_real_images(brief)
     project = str(trial.get("version", {}).get("snapshot", {}).get("name") or "生成的应用")
+    game_canvas = _wants_game_canvas(brief, project)
     port = _allocate_port(trial_id)
     root.mkdir(parents=True, exist_ok=True)
 
@@ -902,14 +926,21 @@ def build_deliverable(trial: dict[str, Any], feedback: str = "") -> dict[str, An
             + app_py
             + "\n\n页面必须覆盖后端提供的所有 /api 操作，使用 fetch() 完成真实交互。"
             + "\n前端提交的每个字段名必须与后端读取的字段名逐字一致，尤其是备注类字段。"
-            + "\n风格要求：绿白配色（青绿 #2FA36B 主色、深绿 #173B2C 侧边栏、浅绿白底 #F6FBF8、白卡片），做成入口页+应用内页双层界面，点击入口卡片进入内页（侧边栏导航+卡片网格），界面精致统一，禁止黄色橙色主色。"
+            + (
+                "\n风格与交互要求（游戏类项目）：必须使用 <canvas> 元素做 2D 实时渲染，通过 requestAnimationFrame 主循环绘制地形、角色、机关和特效，"
+                "并通过 keydown/keyup 键盘事件实现双人实时移动与技能释放；打开页面直接进入可玩的游戏画面，"
+                "禁止做成管理后台、入口卡片+侧边栏、表格或「点一次按钮移动一格」的形态，禁止用纯状态表代替渲染画面。"
+                "可保留紧凑 HUD 显示生命、分数、计时、关卡与操作说明；所有 /api 交互仍用 fetch() 与后端真实对接。"
+                if game_canvas else
+                "\n风格要求：绿白配色（青绿 #2FA36B 主色、深绿 #173B2C 侧边栏、浅绿白底 #F6FBF8、白卡片），做成入口页+应用内页双层界面，点击入口卡片进入内页（侧边栏导航+卡片网格），界面精致统一，禁止黄色橙色主色。"
+            )
             + ("\n" + REMOTE_IMAGE_SYSTEM if real_images else "")
             + (f"\n\n用户对本项目的修改意见（必须认真落实，逐条改进）：\n{feedback}\n请在保持功能完整的前提下按意见调整界面与交互。" if feedback.strip() else "")
             + f"\n后端默认端口是 {port}；请求失败时请用中文提示用户先执行 python app.py --port {port} 再访问后端。"
         )
         try:
             index_html = _call_field(client, "index_html", FRONTEND_SYSTEM, frontend_prompt)
-            _validate_frontend(index_html, require_real_images=real_images)
+            _validate_frontend(index_html, require_real_images=real_images, require_canvas=game_canvas)
         except (ValueError, SandboxOutputFormatError) as exc:
             failure_report = f"前端生成失败：{exc}。解决方案：减少前端代码量，只输出单个合法 JSON 对象与完整 HTML。"
             last_problem = str(exc)

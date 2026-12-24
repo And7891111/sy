@@ -114,12 +114,21 @@ def run_workspace_checks(workspace_ref: str, *, timeout_s: float = 60.0) -> dict
             "expected": {"has_tests": False},
             "actual": {"has_tests": False, "note": "开发产物未附带测试文件，仅完成真实编译验证"},
             "passed": True,
+            "scope": "compile-only",
+            "verification_level": "L1",
+            "unverified_scopes": ["工作区业务测试（未附带测试文件）"],
         })
 
+    unverified_scopes = []
+    for case in cases:
+        for scope in case.get("unverified_scopes") or []:
+            if scope not in unverified_scopes:
+                unverified_scopes.append(scope)
     return {
         "suite": WORKSPACE_SUITE_ID,
         "fixture": "",
         "cases": cases,
         "passed": all(case["passed"] for case in cases),
+        "unverified_scopes": unverified_scopes,
         "duration_ms": round((perf_counter() - start) * 1000, 3),
     }

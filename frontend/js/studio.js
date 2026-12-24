@@ -83,6 +83,27 @@
   let intake=global.TaskflowIntake, intakeDraft=intake?safeRead(INTAKE,intake.initial()):null, intakePreview=null;
   let specDraft=null, specBusy=false, specConfirmed=safeRead(SPEC,null), specMessage='先在「项目输入」生成需求与规划草案，再让 AI 讨论生成规格供你确认。';
   let specDiscuss=null, specDiscussTimer=null, specRounds=[], specFeedback='', specAutoGenerate=false;
+  let specClarifications=[]; // 待澄清问题逐项确认：{question,recommendation,status:'recommended'|'custom'|'skipped'|'pending',answer}
+  const DEFAULT_RECOMMENDATION='按当前讨论结论处理：采用一期最小范围，未确认的扩展留待下一版；不引入讨论之外的新功能。';
+  function ensureClarifications(){
+    const consensus=(specDiscuss&&specDiscuss.consensus)||{};
+    const qs=consensus.open_questions||[];
+    const recs=consensus.recommendations||[];
+    specClarifications=qs.map((q,i)=>{
+      const rec=String(recs[i]||DEFAULT_RECOMMENDATION).trim();
+      if(specClarifications[i]&&specClarifications[i].question===q)return {...specClarifications[i],recommendation:rec};
+      return {question:q,recommendation:rec,status:'pending',answer:''};
+    });
+    return specClarifications;
+  }
+  function clarificationLines(){
+    const answered=specClarifications.filter(c=>c.status==='recommended'||c.status==='custom');
+    return answered.map((c,i)=>(i+1)+'. '+c.question+' → '+c.answer);
+  }
+  function clarificationText(){
+    const lines=clarificationLines();
+    return lines.length?('\n待澄清问题确认结论：\n'+lines.join('\n')):'';
+  }
   function stopSpecDiscussWatch(){if(specDiscussTimer){clearTimeout(specDiscussTimer);specDiscussTimer=null;}}
   function specBriefFromConsensus(base,consensus){
     if(!consensus||!Array.isArray(consensus.requirements)||!consensus.requirements.length)return base;
@@ -97,6 +118,12 @@
     const brief=briefForSpec();if(!brief)return;
     specBusy=true;specMessage='';renderBody();
     const effective=specBriefFromConsensus(brief,specDiscuss.consensus);
+    // 把逐项澄清结论写入 brief 约束，后端会据此生成 spec_summary 与架构说明，最终进入 Spec
+    const clar=clarificationText();
+    if(clar){
+      effective.constraints=(String(effective.constraints||'').trim()+'\n'+clar).trim();
+      effective.clarifications=clarificationLines(); // 结构化写入 spec.context.clarifications
+    }
     try{
       const data=await liveRequest('/api/specs/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({brief:effective})});
       specDraft=data.spec;
@@ -132,7 +159,31 @@
   const badge=(text,tone='')=>append(E('span','st-badge '+tone),E('i','st-dot'),E('span','',text));
   const clear=e=>{e.replaceChildren();};
   let metrics,body,stage,edges,inspector,status,cards,canvas;
-  function mark(text){dirty=true;simulation=null;notice=text||'草稿有未保存更改';renderMetrics();renderStatus();}
+  // 把底层异常文案转成用户能理解的说明
+  function friendlyError(text){
+    const s=String(text||'');
+    if(/Unexpected token|Unexpected end of JSON|Failed to fetch|NetworkError|Load failed|ERR_EMPTY_RESPONSE/i.test(s))
+      return '服务器没有正常响应（可能是后端未启动或处理出错）。请检查后端服务与浏览器控制台后重试。';
+    if(/HTTP 5\d\d/.test(s))return '服务器处理出错，请稍后重试或查看后端日志。';
+    if(/HTTP 4\d\d/.test(s))return '请求被拒绝，请检查内容或配置后再试。';
+    return s;
+  }
+  // 全局醒目提示条，避免错误只写进页面底部的小状态行而被忽略
+  function showToast(text,kind){
+    let t=doc.getElementById('st-toast');
+    if(!t){
+      t=E('div','st-toast');t.id='st-toast';
+      if(root.firstChild)root.insertBefore(t,root.firstChild);else root.appendChild(t);
+    }
+    clear(t);t.className='st-toast '+(kind||'error');
+    append(t,E('span','st-toast-text',text),btn('关闭',()=>{t.hidden=true;},'st-toast-close'));
+    t.hidden=false;
+  }
+  function mark(text){
+    dirty=true;simulation=null;notice=text||'草稿有未保存更改';renderMetrics();renderStatus();
+    const s=String(notice);
+    if(/失败|错误|异常|不可用|Unexpected|Failed to|NetworkError|HTTP \d|ERR_/i.test(s))showToast(friendlyError(s),'error');
+  }
   function renderMetrics(){
     if(!metrics)return;clear(metrics);
     const v=validate(graph);
@@ -152,16 +203,22 @@
   }
   function setTab(next){if(tab==='spec'&&next!=='spec')stopSpecDiscussWatch();tab=next;renderBody();}
   const STAGE_STATE_LABELS={done:'已完成',active:'进行中',waiting:'未开始',invalid:'已失效'};
+  // 流程阶段的统一定义：阶段 key、显示名、对应页签，顺序即主流程顺序。
+  const STAGE_FLOW=[['intake','项目输入','intake'],['spec','规格确认','spec'],['review','真实模型评审','live'],['canvas','流程画布','canvas'],['trials','运行工作台','trials'],['delivery','交付','deliveries']];
   function stageStates(){
     let brief=null;try{brief=briefForSpec();}catch(_){}
     const intakeDone=Boolean(intakeDraft&&intake&&intake.validateBrief(intakeDraft).valid);
+    // 规格阶段：兼容两条链路（规格确认页 specConfirmed / Agent 讨论页 discussRecord），任一冻结即视为完成
+    const discussFrozen=Boolean(discussRecord&&discussRecord.status==='APPROVED'&&discussRecord.spec);
     let specState='waiting';
     if(specConfirmed){
       const same=brief&&specConfirmed.requirement_baseline&&specConfirmed.requirement_baseline.brief_id===brief.brief_id;
       specState=same?'done':'invalid';
-    }else if(specDraft||tab==='spec')specState='active';
-    const reviews=Object.values(currentTrial?.nodes||{}).flatMap(node=>node.reviews||[]);
-    const reviewState=reviews.length?'done':(tab==='live'?'active':'waiting');
+    }else if(discussFrozen)specState='done';
+    else if(specDraft||specDiscuss||tab==='spec'||tab==='discuss')specState='active';
+    // 真实评审：以真实评审记录为准，而非试运行节点的评审字段
+    const reviewDone=Boolean(liveRecords&&liveRecords.some(r=>r.status==='SUCCEEDED'));
+    const reviewState=reviewDone?'done':(tab==='live'?'active':'waiting');
     const graphState=(graph.brief_id&&graph.tasks.length)?'done':(tab==='canvas'?'active':'waiting');
     let trialState='waiting';
     if(currentTrial){
@@ -170,14 +227,8 @@
       else trialState='invalid';
     }
     const deliveryState=(currentDeliverable&&currentTrial&&currentDeliverable.trial_id===currentTrial.id)?'done':(currentTrial?.status==='COMPLETED'?'active':'waiting');
-    return [
-      {key:'intake',label:'项目输入',state:intakeDone?'done':(tab==='intake'?'active':'waiting')},
-      {key:'spec',label:'规格确认',state:specState},
-      {key:'review',label:'真实评审',state:reviewState},
-      {key:'canvas',label:'流程画布',state:graphState},
-      {key:'trials',label:'试运行',state:trialState},
-      {key:'delivery',label:'交付',state:deliveryState},
-    ];
+    const states={intake:intakeDone?'done':(tab==='intake'?'active':'waiting'),spec:specState,review:reviewState,canvas:graphState,trials:trialState,delivery:deliveryState};
+    return STAGE_FLOW.map(([key,label])=>({key,label,state:states[key]}));
   }
   function renderStageProgress(){
     const oldBar=doc.getElementById('st-stage-bar');if(oldBar)oldBar.remove();
@@ -186,14 +237,29 @@
       note=E('div','st-stage-note');note.id='st-stage-note';
       if(body)root.insertBefore(note,body);else root.appendChild(note);
     }
-    const keyByTab={discuss:'intake',intake:'intake',spec:'spec',live:'review',canvas:'canvas',trials:'trials',deliveries:'delivery'};
-    const key=keyByTab[tab];
-    if(!key){note.hidden=true;return;}
+    // 每个页签归入一个流程阶段，保证任何页面都能看到一致的阶段进度
+    const keyByTab={discuss:'spec',intake:'intake',spec:'spec',live:'review',canvas:'canvas',trials:'trials',deliveries:'delivery',models:'intake',history:'trials'};
+    const key=keyByTab[tab]||'intake';
     note.hidden=false;
     const states=stageStates();
-    const current=states.find(item=>item.key===key)||states[0];
-    note.textContent='当前阶段：'+current.label+' · '+STAGE_STATE_LABELS[current.state];
-    note.title=current.label+' · '+STAGE_STATE_LABELS[current.state];
+    const stateBy={};states.forEach(s=>stateBy[s.key]=s);
+    const current=stateBy[key]||states[0];
+    clear(note);
+    // 阶段序列：显示各阶段状态，点击进入对应页签
+    const bar=E('div','st-stage-track');
+    states.forEach((s,idx)=>{
+      if(idx)bar.appendChild(E('span','st-stage-arrow','›'));
+      const tabFor=(STAGE_FLOW.find(f=>f[0]===s.key)||[])[2]||s.key;
+      const chip=btn(s.label,()=>setTab(tabFor),'st-stage-chip '+s.state);
+      chip.title=s.label+' · '+STAGE_STATE_LABELS[s.state];
+      bar.appendChild(chip);
+    });
+    note.appendChild(bar);
+    const nextIdx=states.findIndex(s=>s.key===key);
+    const next=states.slice(nextIdx+1).find(s=>s.state!=='done');
+    const summary=E('div','st-stage-summary');
+    summary.textContent='当前阶段：'+current.label+' · '+STAGE_STATE_LABELS[current.state]+(next?'　→　下一步：'+next.label:'　→　已到最后阶段');
+    note.appendChild(summary);
   }
   const AUTO_STAGE_LABELS={done:'完成',active:'进行中',waiting:'等待',failed:'失败',invalid:'已失效'};
   function resetAutoStages(trial){
@@ -250,7 +316,13 @@
     clear(root);const head=E('div','studio-head'), text=E('div');
     append(text,E('div','studio-eyebrow','TASKFLOW / WORKFLOW DESIGN STUDIO'),E('div','studio-title','流程设计工作台'),E('div','studio-subtitle','设计、校验、观测 · 软件工程全生命周期'));
     const action=E('div','studio-head-actions');
-    append(action,btn('项目输入',()=>setTab('intake')),btn('保存草稿',save),btn('导出 JSON',()=>download('taskflow-workflow.json',JSON.stringify(graph,null,2)),'st-primary'));
+    append(action,btn('新建项目',()=>{
+      intakeDraft=intake?intake.initial():null;
+      safeWrite(INTAKE,intakeDraft);
+      intakePreview=null;activeReviewBrief=null;
+      notice='已新建空白项目，请填写需求。';
+      setTab('intake');
+    }),btn('保存草稿',save),btn('导出 JSON',()=>download('taskflow-workflow.json',JSON.stringify(graph,null,2)),'st-primary'));
     append(root,append(head,text,action));metrics=E('div','studio-overview');root.appendChild(metrics);
     renderMetrics();
     const tabDefs=[['discuss','Agent 讨论生成规格'],['intake','项目输入'],['spec','规格确认'],['live','真实模型评审'],['canvas','流程画布'],['trials','运行工作台'],['deliveries','历史任务'],['models','模型与 API'],['history','执行与历史']];
@@ -314,28 +386,6 @@
     const tl=E('label','','流程模板 *'),sel=E('select');
     intake.templates.forEach(t=>{const o=E('option','',t.name);o.value=t.id;sel.appendChild(o);});sel.value=intakeDraft.template;
     sel.addEventListener('change',()=>{intakeDraft.template=sel.value;persist();});append(tl,sel);pair.appendChild(tl);form.appendChild(pair);
-    bindField(form,'项目目标 / 自然语言需求 *','goal','例如：开发一个用于校园社团沟通的网页应用，支持消息发送、查询和会话管理。',true);
-    bindField(form,'目标用户','users','例如：学生、社团负责人');
-    bindField(form,'技术约束与非功能需求','constraints','例如：使用测试数据、可本地启动、完成核心流程；不需要真实付款。',true);
-    const importInput=E('input');importInput.type='file';importInput.accept='.json,application/json';importInput.hidden=true;
-    importInput.addEventListener('change',async()=>{
-      try{
-        const file=importInput.files&&importInput.files[0];if(!file)return;
-        const raw=JSON.parse(await file.text());
-        if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('需求 JSON 必须是对象');
-        const template=intake.templates.some(t=>t.id===raw.template)?raw.template
-          :(intake.templates.find(t=>t.name===raw.template)||{}).id||intake.templates[0].id;
-        const features=Array.isArray(raw.features)?raw.features.map(f=>({name:String(f&&f.name||''),acceptance:String(f&&f.acceptance||'')})):[];
-        intakeDraft={name:String(raw.name||''),goal:String(raw.goal||''),users:String(raw.users||''),
-          constraints:String(raw.constraints||''),template,features};
-        const check=intake.validateBrief(intakeDraft);
-        safeWrite(INTAKE,intakeDraft);intakePreview=null;activeReviewBrief=null;
-        notice=check.valid?'已导入需求 JSON：'+(features.length)+' 条功能':'需求 JSON 已导入，但字段不完整：'+check.issues.join('；');
-        renderBody();
-      }catch(e){notice='导入需求 JSON 失败：'+e.message;renderStatus();}
-      importInput.value='';
-    });
-    append(form,btn('导入需求 JSON',()=>importInput.click()),importInput);
     const aiWrap=E('div','st-intake-ai');
     const aiText=E('textarea');aiText.rows=5;
     aiText.placeholder='粘贴任意需求描述：一段话、PRD 摘录、会议纪要、用户故事都可以。AI 会整理成下面的需求与验收条件，整理后你仍可逐项修改。';
@@ -365,6 +415,28 @@
     const aiButton=btn('AI 整理为需求清单',()=>doAiParse(aiButton),'st-primary');aiButton.dataset.busy='';
     append(aiWrap,E('h4','','自由输入需求'),aiText,E('p','st-intake-hint','适合直接粘贴 PRD、会议纪要或一段自然语言描述；解析结果会填入下方表单，确认后再冻结规格。'),aiButton);
     form.appendChild(aiWrap);
+    bindField(form,'项目目标 / 自然语言需求 *','goal','例如：开发一个用于校园社团沟通的网页应用，支持消息发送、查询和会话管理。',true);
+    bindField(form,'目标用户','users','例如：学生、社团负责人');
+    bindField(form,'技术约束与非功能需求','constraints','例如：使用测试数据、可本地启动、完成核心流程；不需要真实付款。',true);
+    const importInput=E('input');importInput.type='file';importInput.accept='.json,application/json';importInput.hidden=true;
+    importInput.addEventListener('change',async()=>{
+      try{
+        const file=importInput.files&&importInput.files[0];if(!file)return;
+        const raw=JSON.parse(await file.text());
+        if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('需求 JSON 必须是对象');
+        const template=intake.templates.some(t=>t.id===raw.template)?raw.template
+          :(intake.templates.find(t=>t.name===raw.template)||{}).id||intake.templates[0].id;
+        const features=Array.isArray(raw.features)?raw.features.map(f=>({name:String(f&&f.name||''),acceptance:String(f&&f.acceptance||'')})):[];
+        intakeDraft={name:String(raw.name||''),goal:String(raw.goal||''),users:String(raw.users||''),
+          constraints:String(raw.constraints||''),template,features};
+        const check=intake.validateBrief(intakeDraft);
+        safeWrite(INTAKE,intakeDraft);intakePreview=null;activeReviewBrief=null;
+        notice=check.valid?'已导入需求 JSON：'+(features.length)+' 条功能':'需求 JSON 已导入，但字段不完整：'+check.issues.join('；');
+        renderBody();
+      }catch(e){notice='导入需求 JSON 失败：'+e.message;renderStatus();}
+      importInput.value='';
+    });
+    append(form,btn('导入需求 JSON',()=>importInput.click()),importInput);
     append(form,btn('载入校园报名验收案例',()=>{
       intakeDraft=clone(intake.examples.registration);
       safeWrite(INTAKE,intakeDraft);
@@ -372,7 +444,19 @@
       activeReviewBrief=null;
       renderBody();
     }));
-    const featureTitle=E('div','st-intake-feature-title');append(featureTitle,E('h4','','功能需求与验收条件 *'),btn('＋ 添加功能',()=>{if(intakeDraft.features.length>=12)return;intakeDraft.features.push({name:'',acceptance:''});persist();renderBody();}));form.appendChild(featureTitle);
+    const featureTitle=E('div','st-intake-feature-title');
+    const maxFeatures=intake.maxFeatures||30;
+    const addFeatureBtn=btn('＋ 添加功能（'+intakeDraft.features.length+'/'+maxFeatures+'）',()=>{
+      if(intakeDraft.features.length>=maxFeatures){
+        notice='功能需求最多 '+maxFeatures+' 条，请先移除一条后再添加。';
+        renderSummary();
+        return;
+      }
+      intakeDraft.features.push({name:'',acceptance:''});
+      persist();
+      renderBody();
+    });
+    append(featureTitle,E('h4','','功能需求与验收条件 *'),addFeatureBtn);form.appendChild(featureTitle);
     intakeDraft.features.forEach((row,i)=>{
       const box=E('div','st-intake-feature'),head=E('div','st-intake-feature-head');
       append(head,E('span','st-intake-req','REQ-'+String(i+1).padStart(3,'0')+'  /  AC-'+String(i+1).padStart(3,'0')));if(intakeDraft.features.length>1)head.appendChild(btn('移除',()=>{intakeDraft.features.splice(i,1);persist();renderBody();},'st-danger'));box.appendChild(head);
@@ -924,7 +1008,7 @@
     const lines=desc.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
     intakeDraft=intake.initial();intakeDraft.name=task.taskName;intakeDraft.goal=desc;
     if(intake.templates.some(t=>t.id===task.templateId))intakeDraft.template=task.templateId;
-    intakeDraft.features=(lines.length>1?lines.slice(1,13):['']).map(name=>({name,acceptance:''}));
+    intakeDraft.features=(lines.length>1?lines.slice(1,(intake.maxFeatures||30)+1):['']).map(name=>({name,acceptance:''}));
     intakePreview=null;activeReviewBrief=null;notice='已保留旧任务文本。请补齐每项功能及验收条件，再生成草案并进入真实模型评审。';
     safeWrite(INTAKE,intakeDraft);global.P5ActivatePage('studio');setTab('intake');
   }
@@ -975,7 +1059,28 @@
         append(p,E('h4','','② 讨论共识（需求基线）'));
         (rec.consensus.requirements||[]).forEach(it=>p.appendChild(discussCard(it.title,[it.acceptance])));
         if(rec.consensus.decisions&&rec.consensus.decisions.length)p.appendChild(discussCard('讨论取舍',rec.consensus.decisions));
-        if(rec.consensus.open_questions&&rec.consensus.open_questions.length)p.appendChild(discussCard('待澄清',rec.consensus.open_questions));
+        if(rec.consensus.open_questions&&rec.consensus.open_questions.length){
+        p.appendChild(openQuestionsCard(rec.consensus.open_questions));
+        // 批量处理待澄清项：确认后答案会随规格生成写入 Spec
+        const batch=E('div','st-oq-batch');
+        append(batch,E('div','st-oq-batch-label','批量处理待澄清项'));
+        const row=E('div','studio-tools');
+        append(row,
+          btn('全部确认并重新生成规格草案',()=>{
+            ensureClarifications().forEach(c=>{if(c.status==='pending'||c.status==='skipped'){c.status='recommended';c.answer=c.recommendation||DEFAULT_RECOMMENDATION;}});
+            if(tab==='spec')renderBody();
+            generateSpecDraft();
+          },'st-primary'),
+          btn('跳过未确认项',()=>{
+            ensureClarifications().forEach(c=>{if(c.status==='pending'){c.status='skipped';c.answer='';}});
+            specMessage='未确认项已跳过，将按当前讨论结果生成规格草案。';
+            if(tab==='spec')renderBody();
+            generateSpecDraft();
+          }),
+          btn('返回修改需求',()=>setTab('intake')));
+        batch.appendChild(row);
+        p.appendChild(batch);
+      }
       }
     }
 
@@ -1051,7 +1156,16 @@
           btn('重新讨论并生成',()=>{specConfirmed=null;safeWrite(SPEC,null);specDraft=null;specDiscuss=null;specRounds=[];specFeedback='';specAutoGenerate=false;stopSpecDiscussWatch();specMessage='已清除确认，可重新发起讨论。';renderBody();},'st-danger'));
         p.appendChild(row);
       }else{
-        append(p,E('p','st-intake-problem','当前需求（'+brief.brief_id+'）与已冻结规格（'+(specConfirmed.requirement_baseline?.brief_id||'—')+'）不一致，请重新生成并冻结规格。'));
+        append(p,E('p','st-intake-problem','你修改过项目需求，当前需求与之前冻结的规格不是同一版本，不能继续使用旧规格。请选择下方一种处理方式。'));
+        append(p,E('p','st-hint-mono','当前需求：'+brief.brief_id+'　·　已冻结规格：'+(specConfirmed.requirement_baseline?.brief_id||'—')));
+        const conflictRow=E('div','studio-tools');
+        append(conflictRow,
+          btn('清除旧规格，按当前需求重新生成',()=>{
+            specConfirmed=null;safeWrite(SPEC,null);specDraft=null;specDiscuss=null;specRounds=[];specFeedback='';specAutoGenerate=false;
+            stopSpecDiscussWatch();specMessage='已清除旧规格，请针对当前需求重新发起讨论并冻结。';renderBody();
+          },'st-primary'),
+          btn('返回项目输入',()=>setTab('intake')));
+        p.appendChild(conflictRow);
       }
     }else if(!specDraft){
       append(p,E('div','st-empty','尚未生成或冻结规格。先发起五角色讨论，再依据共识生成规格。'));
@@ -1088,8 +1202,13 @@
     append(p,E('h3','','当前项目'));
     if(liveConv){
       const convBox=E('div',liveConv.converged?'st-run-notice':'st-intake-output');
-      append(convBox,E('b','',liveConv.converged?'评审收敛提示':'评审进度'),
-        E('div','',(liveConv.message||'')+(liveConv.rounds?'（已评审 '+liveConv.rounds+' 轮，重合度 '+Math.round((liveConv.overlap||0)*100)+'%）':'')));
+      append(convBox,E('b','',liveConv.converged?'评审已收敛':'评审进度说明'));
+      // 说明两个不同的概念：角色评审（每次都会跑 4 个角色）与轮次收敛（判断是否值得继续）
+      append(convBox,E('div','','本次评审由 4 个角色（产品 / 架构 / 规划 / 验收）从各自角度各看一遍，属于同一次评审。'));
+      const msg=String(liveConv.message||'');
+      const friendly=msg.replace('至少需要两轮评审才能判断是否收敛。','这是第 1 轮。多跑几轮、当新建议大多在重复旧建议时，系统会提示可以收尾；这不是必须，随时可人工决定。');
+      append(convBox,E('div','',friendly));
+      if(liveConv.rounds&&liveConv.rounds>1)append(convBox,E('div','','已完成 '+liveConv.rounds+' 轮 · 新建议与之前的重合度 '+Math.round((liveConv.overlap||0)*100)+'%。'));
       if(liveConv.converged&&(liveConv.samples||[]).length){
         const sl=E('div','st-intake-trace');
         liveConv.samples.forEach(s=>append(sl,append(E('div','st-intake-trace-row'),E('small','',s))));
@@ -1197,10 +1316,12 @@
   }
 
   let versions=[], trials=[], currentTrial=null, trialBusy=false, trialMessage='', autoBusy=false;
+  let autoRunActive=false; // 一键跑通会话：人工门禁通过后自动续跑直到完成
   const trialLabels={READY:'待推进',RUNNING:'进行中',PAUSED:'暂停',WAITING_HUMAN:'待人工确认',PENDING:'待调度',PASSED:'检查通过',COMPLETED:'完成',REJECTED:'驳回',FAILED:'开发失败',FAILED_TEST:'测试失败'};
   const eventLabels={TRIAL_CREATED:'创建试运行',PAUSED:'暂停',RESUMED:'恢复',NODE_STARTED:'调度节点',NODE_CHECKED:'依赖检查通过',HUMAN_GATE:'等待人工确认',APPROVED:'人工通过',REJECTED:'人工驳回',TRIAL_COMPLETED:'试运行完成',DEV_FAILED:'开发失败',DEV_FALLBACK:'本地规则补跑',DEV_RETRY:'重试开发',TEST_PASSED:'测试通过',TEST_FAILED:'测试失败',TEST_RETRY:'重试测试'};
   const trialPath='/api/studio/workflow-trials', versionPath='/api/studio/workflow-versions';
-  const trialPost=(path,data)=>liveRequest(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+  const DELIVERY_TIMEOUT_MS=600000;
+  const trialPost=(path,data,timeoutMs)=>liveRequest(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),timeoutMs});
   async function refreshTrials(){
     const [revisions,runs]=await Promise.all([liveRequest(versionPath),liveRequest(trialPath)]);
     versions=revisions.versions;
@@ -1233,6 +1354,8 @@
     return {changed,downstream:[...affected].filter(id=>!changed.includes(id))};
   }
   let selectedTrialNode=null, selectedAuditFilter='all', currentDeliverable=null, deliveryBusy=false;
+  let runtimeMode=null;
+  async function loadRuntimeMode(){try{runtimeMode=await liveRequest('/api/studio/runtime-mode');}catch(_){runtimeMode=null;}return runtimeMode;}
   let deliveryVersions=[], deliveryFeedback='';
   let autoStages=[];
   let trialStatusFilter='all', trialOnlyCurrent=false, trialShowAll=false;
@@ -1325,6 +1448,8 @@
     return panel;
   }
   function renderTrials(){
+    // 提前检查交付前置条件（真实开发 Agent 是否启用），避免用户走到最后才失败
+    if(runtimeMode===null){loadRuntimeMode().then(()=>{if(tab==='trials')renderBody();});}
     const view=E('div','studio-view st-run-workbench');
     function action(label,handler,cls){
       const button=btn(label,()=>runTrialAction(handler),cls);
@@ -1482,18 +1607,43 @@
 
     const trial=currentTrial, tasks=trial.version.snapshot.tasks, nodes=Object.values(trial.nodes);
     const bar=E('div','studio-tools st-run-actions');
+    const gateOperator=E('input');gateOperator.value='验收人';gateOperator.placeholder='门禁确认人';gateOperator.style.maxWidth='160px';
+    const gateComment=E('input');gateComment.placeholder='门禁说明 / 意见（可选）';gateComment.style.flex='1 1 220px';
+    const gateEvidence=E('input');gateEvidence.placeholder='证据引用，逗号分隔（可选）';gateEvidence.style.flex='1 1 220px';
+    const gateRow=E('div','studio-tools');
+    append(gateRow,gateOperator,gateComment,gateEvidence);
     append(sideControls,E('h4','','执行控制'));
     append(main,append(E('div','st-run-header'),append(E('div'),E('h4','',trial.name),E('p','',trial.id+' · v'+trial.revision+' · '+trial.digest.slice(0,12))),
       badge(trialLabels[trial.status],['WAITING_HUMAN','PAUSED','REJECTED','FAILED','FAILED_TEST'].includes(trial.status)?'warning':'')));
     const step=[['advance','推进就绪节点'],['pause','暂停']];
     const operations={READY:step,RUNNING:step,PAUSED:[['resume','恢复']],WAITING_HUMAN:[['approve','通过人工门禁'],['reject','驳回试运行']]};
+    if(trial.status==='WAITING_HUMAN')sideControls.appendChild(gateRow);
     for(const [key,label] of operations[trial.status]||[]){
       bar.appendChild(action(label,async()=>{
-        currentTrial=(await trialPost(trialPath+'/'+encodeURIComponent(trial.id)+'/action',{action:key,expected_seq:trial.events.length})).trial;
+        const payload={action:key,expected_seq:trial.events.length};
+        if(key==='approve'||key==='reject'){
+          if(gateOperator.value.trim())payload.operator=gateOperator.value.trim();
+          if(gateComment.value.trim())payload.comment=gateComment.value.trim();
+          const refs=gateEvidence.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean);
+          if(refs.length)payload.evidence_refs=refs;
+        }
+        currentTrial=(await trialPost(trialPath+'/'+encodeURIComponent(trial.id)+'/action',payload)).trial;
         if(currentTrial.waiting_node||currentTrial.failed_node)selectedTrialNode=currentTrial.waiting_node||currentTrial.failed_node;
         syncRuntimeTrial(currentTrial);
         await refreshTrials();
+        // 一键跑通会话中通过人工门禁后，自动续跑直到完成并生成交付物
+        if(key==='approve'&&autoRunActive&&currentTrial.status!=='COMPLETED'){
+          autoBusy=true;trialBusy=true;trialMessage='人工门禁已通过，继续自动推进…';
+          if(tab==='trials')renderBody();
+          try{await runAutoToEnd();}
+          catch(error){failActiveAutoStage(error.message);trialMessage='续跑失败：'+error.message;}
+          finally{autoBusy=false;trialBusy=false;autoRunActive=false;if(runtimeView)runtimeView.live=false;if(tab==='trials')renderBody();}
+        }
       },key==='advance'||key==='approve'?'st-primary':undefined));
+    }
+    // 若因一键跑通停在人工门禁，给出明确的续跑提示
+    if(trial.status==='WAITING_HUMAN'){
+      append(bar,E('div','st-precheck-warn','已停在人工确认节点。点击上方「通过人工门禁」后，'+(autoRunActive?'将自动继续跑通到完成。':'可再点「一键跑通」继续。')));
     }
     async function autoAdvance(onUpdate){
       let steps=0;const devRetries={};
@@ -1542,7 +1692,7 @@
       try{data=await liveRequest(url);}
       catch(error){
         if(!/尚未生成交付物/.test(error.message))throw error;
-        data=await trialPost(url,{});
+        data=await trialPost(url,{},DELIVERY_TIMEOUT_MS);
       }
       currentDeliverable=data.deliverable;
       await loadDeliveryVersions(trial.id);
@@ -1555,30 +1705,38 @@
         ?'已完成：'+modeNote+'并自动启动，'+runtime.url
         :'已完成：'+modeNote+'，可在下方点「打开应用」启动。';
     }
-    const autoButton=btn('一键跑通：推进到完成并生成源码',async()=>{
+    // 推进到完成并生成交付物；人工门禁会在 autoAdvance 内停下，由续跑按钮继续
+    async function runAutoToEnd(){
+      const result=await autoAdvance((t,msg)=>{
+        syncRuntimeTrial(t);syncAutoStages(t);trialMessage=msg;
+        if(tab==='trials')renderBody();
+      });
+      if(result.status==='COMPLETED'){
+        setAutoStage('delivery','active','正在生成前后端');
+        await generateDelivery();
+        setAutoStage('delivery','done',currentDeliverable?.mode||'已生成');
+        syncAutoStages(result);
+        setAutoStage('delivery','done',currentDeliverable?.mode||'已生成');
+      }
+      return result;
+    }
+    async function beginAutoRun(){
       if(autoBusy||deliveryBusy)return;
-      autoBusy=true;trialBusy=true;trialMessage='正在自动推进试运行…';
+      autoBusy=true;trialBusy=true;autoRunActive=true;trialMessage='正在自动推进试运行…';
       resetAutoStages(trial);
       setRuntimeTrial(trial,null,true);renderBody();
-      try{
-        const result=await autoAdvance((t,msg)=>{
-          syncRuntimeTrial(t);syncAutoStages(t);trialMessage=msg;
-          if(tab==='trials')renderBody();
-        });
-        if(result.status==='COMPLETED'){
-          setAutoStage('delivery','active','正在生成前后端');
-          await generateDelivery();
-          setAutoStage('delivery','done',currentDeliverable?.mode||'已生成');
-          syncAutoStages(result);
-          setAutoStage('delivery','done',currentDeliverable?.mode||'已生成');
-        }
-      }catch(error){failActiveAutoStage(error.message);trialMessage='一键跑通失败：'+error.message;}
+      let result=null;
+      try{result=await runAutoToEnd();}
+      catch(error){failActiveAutoStage(error.message);trialMessage='一键跑通失败：'+error.message;autoRunActive=false;}
       finally{
         autoBusy=false;trialBusy=false;deliveryBusy=false;
+        // 停在人工门禁时保留会话标记，供「通过人工门禁」后自动续跑
+        if(!result||result.status!=='WAITING_HUMAN')autoRunActive=false;
         if(runtimeView)runtimeView.live=false;
         renderBody();
       }
-    },'st-primary');
+    }
+    const autoButton=btn('一键跑通：推进到完成并生成源码',beginAutoRun,'st-primary');
     autoButton.disabled=autoBusy;
     autoButton.title='自动推进试运行到完成，同时在工作台流程图中实时逐步点亮节点，随后生成源码';
     bar.appendChild(autoButton);
@@ -1643,7 +1801,7 @@
           try{data=await liveRequest(url);}
           catch(error){
             if(!/尚未生成交付物/.test(error.message))throw error;
-            data=await trialPost(url,{});
+            data=await trialPost(url,{},DELIVERY_TIMEOUT_MS);
           }
           currentDeliverable=data.deliverable;
           await loadDeliveryVersions(trial.id);
@@ -1655,6 +1813,15 @@
       },'st-primary');
       deliverableButton.disabled=deliveryBusy;
       bar.appendChild(deliverableButton);
+      // 前置条件预检：真实开发 Agent 未启用时，生成交付物会被后端拒绝，提前告知
+      const devAgentOff=!runtimeMode||/未启用真实开发 Agent|P6_DEV_AGENT/.test(String(runtimeMode.reason||''));
+      if(devAgentOff){
+        const pre=E('div','st-precheck-warn');
+        append(pre,E('b','','交付前置条件未满足：'),
+          E('span','','真实开发 Agent 未启用（P6_DEV_AGENT 未设为 1）。直接生成交付物会失败。请在启动后端的终端设置 P6_DEV_AGENT=1 并重启后端；或先用「本地规则补跑」查看效果。'));
+        bar.appendChild(pre);
+        deliverableButton.title='需先设置 P6_DEV_AGENT=1 并重启后端';
+      }
     }
     bar.appendChild(btn('下载真实日志',async()=>{
       try{
@@ -1687,7 +1854,7 @@
           deliveryBusy=true;renderBody();
           const sub=action==='regenerate'?'/regenerate':'/rollback';
           const body=action==='regenerate'?{feedback:(payload&&payload.feedback)||''}:{version:(payload&&payload.version)||''};
-          const data=await trialPost(base+sub,body);
+          const data=await trialPost(base+sub,body,DELIVERY_TIMEOUT_MS);
           currentDeliverable=data.deliverable||currentDeliverable;
           deliveryVersions=data.versions||deliveryVersions;
           deliveryFeedback='';
@@ -1749,7 +1916,10 @@
     inspector.appendChild(inspectorTools);
 
     const defBody=nodeSection('任务定义',true);
-    append(defBody,nodeMeta([['角色',roleInfo(selectedTask.role)[0]],['计划交付物',selectedTask.deliverable],['关联需求',(selectedTask.requirement_ids||[]).join('、')],['任务描述',selectedTask.description],['验收条件',selectedTask.acceptance_criteria]]));
+    const verification=node.verification;
+    append(defBody,nodeMeta([['角色',roleInfo(selectedTask.role)[0]],['计划交付物',selectedTask.deliverable],['关联需求',(selectedTask.requirement_ids||[]).join('、')],['任务描述',selectedTask.description],['验收条件',selectedTask.acceptance_criteria],
+      ['验证等级',verification?(verification.level+' · '+(verification.mode||'local-rule')):'未标注（旧记录）'],
+      ['未验证范围',verification?(verification.unverified_scopes||[]).join('、'):'未标注（旧记录）']]));
     const depBox=E('div','st-node-links');
     append(depBox,E('strong','','上游依赖：'));
     (selectedTask.dependencies||[]).forEach(d=>{depBox.appendChild(btn(d,()=>{selectedTrialNode=d;renderBody();}));});
@@ -1855,6 +2025,8 @@
       const row=E('div','st-audit-row');
       append(row,E('small','',new Date(event.time).toLocaleTimeString()),E('strong','',eventLabels[event.type]||'模型评审已记录'),
         E('span','',byId.get(event.node_id)?.title||'流程'),E('small','',event.outcome||''));
+      const gateDetail=[event.operator,event.comment,event.verification_level,event.challenge_id?('challenge='+event.challenge_id.slice(0,8)):''].filter(Boolean).join(' · ');
+      if(gateDetail)append(row,E('small','',gateDetail));
       append(audit,row);
     }
     if(!findings.length)append(audit,E('p','','此筛选条件下暂无事件。'));
@@ -1894,6 +2066,45 @@
     (lines||[]).forEach(line=>append(card,E('div','st-intake-output',line)));
     return card;
   }
+  // 待澄清需要用户决策，用强调样式与普通共识区分，避免被跳过
+  function openQuestionsCard(lines){
+    const list=ensureClarifications();
+    const card=E('div','st-open-questions');
+    const head=E('div','st-open-questions-head');
+    const answered=list.filter(c=>c.status==='recommended'||c.status==='custom').length;
+    append(head,E('span','st-open-questions-tag','需你确认 '+list.length+' 项'),
+      E('span','','待澄清问题 · 已确认 '+answered+'/'+list.length));
+    card.appendChild(head);
+    (list||[]).forEach((item,i)=>{
+      const row=E('div','st-oq-item '+(item.status==='pending'?'':('is-'+item.status)));
+      append(row,E('div','st-oq-q',(i+1)+'. '+item.question));
+      // 展示推荐方案全文，让用户采纳前能看到具体答案
+      const recBox=E('div','st-oq-recommendation');
+      append(recBox,E('b','','推荐方案：'),E('span','',item.recommendation||DEFAULT_RECOMMENDATION));
+      row.appendChild(recBox);
+      const statusTag=item.status==='recommended'?'已采纳推荐':item.status==='custom'?'已自定义回答':item.status==='skipped'?'暂不处理':'待确认';
+      append(row,E('div','st-oq-status',statusTag));
+      const ops=E('div','st-oq-ops');
+      const rec=btn('采纳推荐方案',()=>{item.status='recommended';item.answer=item.recommendation||DEFAULT_RECOMMENDATION;refresh();},'st-oq-btn');
+      const custom=btn('自定义回答',()=>{item.status='custom';item.answer=item.answer||'';refresh();},'st-oq-btn');
+      const skip=btn('暂不处理',()=>{item.status='skipped';item.answer='';refresh();},'st-oq-btn');
+      if(item.status==='recommended')rec.disabled=true;
+      if(item.status==='custom')custom.disabled=true;
+      if(item.status==='skipped')skip.disabled=true;
+      append(ops,rec,custom,skip);
+      row.appendChild(ops);
+      if(item.status==='custom'){
+        const input=E('textarea');input.rows=2;input.value=item.answer;
+        input.placeholder='输入你对这个问题的决定…';
+        input.addEventListener('input',()=>{item.answer=input.value;});
+        row.appendChild(input);
+      }
+      card.appendChild(row);
+    });
+    card.appendChild(E('div','st-open-questions-hint','逐项确认后会写入最终规格；也可在页面底部批量处理。'));
+    function refresh(){if(tab==='spec'||tab==='discuss')renderBody();}
+    return card;
+  }
   async function discussApi(path,body){
     const opt=body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{};
     const r=await fetch(path,{cache:'no-store',...opt});
@@ -1920,7 +2131,102 @@
     idea.value=(discussRecord&&discussRecord.idea)||'';idea.style.width='100%';
     const online=E('input');online.type='checkbox';
     const modeLabel=E('label','check');append(modeLabel,online,E('span','','使用在线模型讨论'));
+    const canRecord=Boolean(global.MediaRecorder&&navigator.mediaDevices&&navigator.mediaDevices.getUserMedia);
+    let recorder=null,voiceBase='',recording=false,chunks=[],mimeType='';
+    let micStream=null,audioCtx=null,meterTimer=null;
+    const voiceState=E('div','st-run-notice');voiceState.style.display='none';
+    const voiceText=E('span');
+    const voiceMeter=E('div');voiceMeter.style.cssText='height:6px;border-radius:4px;background:#dbe7f0;margin-top:6px;overflow:hidden';
+    const voiceMeterFill=E('div');voiceMeterFill.style.cssText='height:100%;width:0;background:#2fa36b;transition:width .12s';
+    append(voiceMeter,voiceMeterFill);append(voiceState,voiceText,voiceMeter);
+    const voiceNotice=text=>{voiceText.textContent=text||'';voiceState.style.display=text?'block':'none';};
+    const stopMic=()=>{
+      if(meterTimer){clearInterval(meterTimer);meterTimer=null;}
+      if(audioCtx){try{audioCtx.close();}catch(_){}audioCtx=null;}
+      if(micStream){micStream.getTracks().forEach(t=>t.stop());micStream=null;}
+      voiceMeterFill.style.width='0';
+    };
+    const uploadAudio=async blob=>{
+      voiceBtn.disabled=true;voiceBtn.textContent='⏳ 本地识别中…';
+      voiceNotice('正在用本地离线模型转写录音，请稍候…');
+      try{
+        const dataUrl=await new Promise((res,rej)=>{
+          const r=new FileReader();r.onload=()=>res(r.result);r.onerror=()=>rej(new Error('读取录音失败'));r.readAsDataURL(blob);
+        });
+        const ext=mimeType.includes('ogg')?'ogg':(mimeType.includes('mp4')?'m4a':'webm');
+        const j=await discussApi('/api/transcribe',{
+          audio:dataUrl,filename:'voice.'+ext
+        });
+        const text=String(j.text||'').trim();
+        if(text){
+          idea.value=voiceBase+text;
+          voiceNotice('✅ 识别完成：'+text);
+        }else{
+          voiceNotice('录音已收到但未识别到文字：请靠近麦克风、提高音量、连续说 3 秒以上，或手动填写');
+        }
+      }catch(e){
+        voiceNotice('本地语音识别失败：'+(e.message||e));
+        mark('本地语音识别失败：'+(e.message||e));
+      }finally{
+        voiceBtn.disabled=false;voiceBtn.textContent='🎤 语音输入';stopMic();
+      }
+    };
+    const startVoice=async()=>{
+      stopMic();
+      voiceBtn.disabled=true;voiceBtn.textContent='🎙️ 请求麦克风…';
+      voiceNotice('正在请求麦克风权限，请在弹窗中点击「允许」…');
+      try{
+        micStream=await navigator.mediaDevices.getUserMedia({audio:true});
+      }catch(e){
+        stopMic();voiceBtn.disabled=false;voiceBtn.textContent='🎤 语音输入';
+        const msg=e.name==='NotAllowedError'?'麦克风权限被拒绝，请点击弹窗「允许」或在地址栏开启麦克风'
+          :(e.name==='NotFoundError'?'未检测到可用麦克风设备':'无法访问麦克风：'+e.message);
+        voiceNotice('语音输入不可用：'+msg);mark('语音输入不可用：'+msg);return;
+      }
+      try{
+        audioCtx=new (global.AudioContext||global.webkitAudioContext)();
+        const ana=audioCtx.createAnalyser();ana.fftSize=512;
+        audioCtx.createMediaStreamSource(micStream).connect(ana);
+        const buf=new Uint8Array(ana.frequencyBinCount);
+        meterTimer=setInterval(()=>{
+          ana.getByteTimeDomainData(buf);
+          let sum=0;for(let i=0;i<buf.length;i++){const v=(buf[i]-128)/128;sum+=v*v;}
+          voiceMeterFill.style.width=Math.min(100,Math.round(Math.sqrt(sum/buf.length)*350))+'%';
+        },100);
+      }catch(_){}
+      const types=['audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus','audio/mp4'];
+      mimeType=types.find(t=>MediaRecorder.isTypeSupported(t))||'';
+      try{
+        recorder=new MediaRecorder(micStream,mimeType?{mimeType}:undefined);
+      }catch(e){
+        stopMic();voiceBtn.disabled=false;voiceBtn.textContent='🎤 语音输入';
+        voiceNotice('无法启动录音：'+e.message);mark('无法启动录音：'+e.message);return;
+      }
+      chunks=[];
+      recorder.ondataavailable=ev=>{if(ev.data&&ev.data.size)chunks.push(ev.data);};
+      recorder.onstop=()=>{
+        recording=false;
+        stopMic();
+        const blob=new Blob(chunks,{type:mimeType||'audio/webm'});
+        if(blob.size<200){voiceBtn.textContent='🎤 语音输入';voiceNotice('录音过短或未采集到声音，请重试');return;}
+        uploadAudio(blob);
+      };
+      voiceBase=idea.value.trim()?idea.value.trim()+' ':'';
+      try{recorder.start(200);}catch(e){
+        stopMic();voiceBtn.disabled=false;voiceBtn.textContent='🎤 语音输入';
+        voiceNotice('无法启动录音：'+e.message);mark('无法启动录音：'+e.message);return;
+      }
+      recording=true;voiceBtn.disabled=false;voiceBtn.textContent='⏹ 停止并转写';
+      voiceNotice('🎙️ 正在录音，请说话（下方绿条表示麦克风音量），说完点「停止并转写」…');
+    };
+    const voiceBtn=btn(canRecord?'🎤 语音输入':'🎤 语音不可用',()=>{
+      if(!canRecord){voiceNotice('当前浏览器不支持录音，请使用 Chrome 或 Edge');mark('当前浏览器不支持录音');return;}
+      if(recording){recording=false;if(recorder&&recorder.state!=='inactive')recorder.stop();return;}
+      startVoice();
+    });
+    voiceBtn.title=canRecord?'录音后由本地离线模型转写为文字，结果填入上方输入框':'当前浏览器不支持 MediaRecorder，请使用 Chrome / Edge';
     const startBtn=btn('发起 Agent 讨论',async()=>{
+      if(recording){recording=false;if(recorder&&recorder.state!=='inactive')recorder.stop();stopMic();voiceNotice('');}
       const text=idea.value.trim();if(!text){mark('请先填写项目想法');return;}
       startBtn.disabled=true;mark('');
       try{
@@ -1928,8 +2234,10 @@
         renderDiscuss(r);
       }catch(e){mark('发起讨论失败：'+e.message);startBtn.disabled=false;}
     },'st-primary');
+    idea.style.flex='1 1 0';idea.style.minWidth='0';voiceBtn.style.flex='0 0 auto';
+    const ideaRow=E('div','studio-tools');append(ideaRow,idea,voiceBtn);
     const actions=E('div','studio-tools');append(actions,startBtn,modeLabel);
-    const form=E('div','st-form');append(form,E('label','','项目想法'),idea,actions);p.appendChild(form);
+    const form=E('div','st-form');append(form,E('label','','项目想法'),ideaRow,actions,voiceState);p.appendChild(form);
     const rec=discussRecord;
     if(!rec){p.appendChild(E('div','st-empty','尚未发起讨论。填写想法后点击「发起 Agent 讨论」。'));body.replaceChildren(p);watchDiscuss();return;}
     const status=E('div','st-run-notice','第 '+(rec.revision||1)+' 轮 · '+(rec.mode==='model'?'在线模型':'本地规则')+' · '+(DISCUSS_STAGES[rec.status]||rec.status)+(rec.error?' · '+rec.error:''));
@@ -1953,7 +2261,11 @@
       const operator=E('input');operator.value='产品经理';operator.style.maxWidth='180px';
       const approve=btn('确认基线并进入设计',async()=>{
         approve.disabled=true;
-        try{const r=await discussApi('/api/final/discussions/'+rec.id+'/approve',{operator:operator.value||'产品经理',clarification:clarify.value});renderDiscuss(r);}catch(e){mark('确认失败：'+e.message);approve.disabled=false;}
+        try{
+          const extra=clarificationText();
+          const clarification=[clarify.value,extra].filter(Boolean).join('\n');
+          const r=await discussApi('/api/final/discussions/'+rec.id+'/approve',{operator:operator.value||'产品经理',clarification});renderDiscuss(r);
+        }catch(e){mark('确认失败：'+e.message);approve.disabled=false;}
       },'st-primary');
       const row=E('div','studio-tools');append(row,operator,clarify,approve);p.appendChild(row);
     }
@@ -1962,7 +2274,7 @@
       const res=E('input');res.type='text';res.value=rec.contract.resource||'';res.placeholder='资源名，如 entries';res.style.maxWidth='220px';
       const save=btn('确认 Design Spec',async()=>{
         save.disabled=true;
-        try{const contract={...rec.contract,resource:res.value.trim()||rec.contract.resource};const r=await discussApi('/api/final/discussions/'+rec.id+'/confirm-design',{operator:'设计师',contract});renderDiscuss(r);}catch(e){mark('确认规格失败：'+e.message);save.disabled=false;}
+        try{const contract={...rec.contract,resource:res.value.trim()||rec.contract.resource};const r=await discussApi('/api/final/discussions/'+rec.id+'/confirm-design',{operator:'设计师',contract,accept_partial:true});renderDiscuss(r);}catch(e){mark('确认规格失败：'+e.message);save.disabled=false;}
       },'st-primary');
       const row=E('div','studio-tools');append(row,E('span','','资源名'),res,save);p.appendChild(row);
       p.appendChild(E('pre','',JSON.stringify(rec.contract,null,2)));
@@ -1974,7 +2286,8 @@
         try{
           const spec=rec.spec;
           const tasks=(spec.stages||[]).map((st,idx)=>({task_id:st.stage_id||('S-'+(idx+1)),title:st.name,role:st.role,dependencies:st.depends_on||[],deliverable:st.deliverable,priority:10,description:'',acceptance_criteria:(st.acceptance_criteria||[]).join('；'),model_profile:'default',status:'PLANNED',x:35+(idx%3)*223,y:48+Math.floor(idx/3)*174}));
-          graph={...graph,name:spec.title,tasks:tasks.length?tasks:graph.tasks};
+          let briefId=graph.brief_id;try{const b=briefForSpec();if(b&&b.brief_id)briefId=b.brief_id;}catch(_){}
+          graph={...graph,name:spec.title,brief_id:briefId||spec.spec_id,tasks:tasks.length?tasks:graph.tasks};
           selected=graph.tasks[0]&&graph.tasks[0].task_id;mark('');save();
           mark('已将规格 '+spec.spec_id+' 载入流程画布');setTab('canvas');
         }catch(e){mark('载入画布失败：'+e.message);}
@@ -1988,9 +2301,32 @@
   function spec_id_name(spec){return (spec&&spec.spec_id)||'design-spec';}
   function renderDeliveries(){
     const panel=E('div','studio-view');
-    append(panel,E('div','studio-eyebrow','HISTORY / GENERATED CODE'),E('h3','','历史任务 · 已产出前后端代码'),E('p','','以下是已跑通并生成可运行前后端代码的试运行。选择左侧「历史任务」下拉框切换项目。'));
+    append(panel,E('div','studio-eyebrow','HISTORY / GENERATED CODE'),E('h3','','历史任务 · 已产出前后端代码'),E('p','','以下是已跑通并生成可运行前后端代码的试运行。可直接在下方选择任务，也可用左侧「历史任务」下拉框切换项目。'));
     const actions=E('div','studio-tools');append(actions,btn('刷新清单',async()=>{await loadDeliveries();renderBody();}));panel.appendChild(actions);
-    if(!selectedDelivery){panel.appendChild(E('div','st-empty','请从左侧「历史任务」下拉框选择一个任务'));body.appendChild(panel);return;}
+    if(!selectedDelivery){
+      const sorted=[...deliveries].sort((a,b)=>{
+        const pa=deliveryMeta(a.trial_id).pinned?1:0,pb=deliveryMeta(b.trial_id).pinned?1:0;
+        if(pa!==pb)return pb-pa;
+        const ta=Date.parse(a.updated_at||a.created_at||'')||0,tb=Date.parse(b.updated_at||b.created_at||'')||0;
+        return tb-ta;
+      });
+      if(!sorted.length){
+        append(panel,E('div','st-empty','暂无历史任务。先到「运行工作台」跑通并生成源码与交付，或点上方「刷新清单」重新读取。'));
+        const go=E('div','studio-tools');append(go,btn('去运行工作台',()=>setTab('trials'),'st-primary'));panel.appendChild(go);
+        body.appendChild(panel);return;
+      }
+      panel.appendChild(E('h4','','可查看的历史任务 · '+sorted.length+' 项'));
+      sorted.forEach(d=>{
+        const meta=deliveryMeta(d.trial_id);
+        const row=E('div','st-history-item');
+        const info=append(E('div'),
+          E('b','',deliveryName(d)+(meta.pinned?' ★':'')+(meta.archived?'（已归档）':'')),
+          E('small','',d.trial_id+' · '+(d.mode||'—')+' · 端口 '+(d.port||'—')+' · '+historyDate(d.updated_at||d.created_at)));
+        append(row,info,btn('查看交付',()=>showDelivery(d.trial_id),'st-primary'));
+        panel.appendChild(row);
+      });
+      body.appendChild(panel);return;
+    }
     const d=selectedDelivery;
     append(panel,E('h3','',deliveryName(d)),E('p','','试运行 '+d.trial_id+' · 模式 '+(d.mode||'—')));
     const meta=E('div','st-intake-checks');
@@ -1998,6 +2334,12 @@
     panel.appendChild(meta);
     append(panel,E('h4','','已生成文件'),...((d.files||[]).map(f=>E('div','st-intake-output',f))));
     const ops=E('div','studio-tools');
+    append(ops,btn('返回任务列表',()=>{
+      selectedDelivery=null;
+      const label=doc.getElementById('history-task-label');
+      if(label)label.textContent='选择已产出代码的任务…';
+      renderHistoryPanel();renderBody();
+    }));
     append(ops,btn('打开应用',()=>launchDelivery(d)));
     append(ops,btn('查看源码与交付',()=>openTrialDelivery(d.trial_id)));
     panel.appendChild(ops);body.appendChild(panel);
@@ -2057,7 +2399,7 @@
     const panel=doc.getElementById('history-task-panel'),trigger=doc.getElementById('history-task-trigger');
     if(panel&&trigger&&!panel.hidden&&!panel.contains(e.target)&&!trigger.contains(e.target))toggleHistoryPanel(false);
   });
-  loadDeliveries();
+  loadDeliveries().then(()=>{if(tab==='deliveries')renderBody();});
   const page=doc.getElementById('studio-page');
   function syncPage(){doc.body.classList.toggle('studio-open',page.classList.contains('active'));}
   new MutationObserver(syncPage).observe(page,{attributes:true,attributeFilter:['class']});

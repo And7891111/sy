@@ -76,6 +76,13 @@ def _make_deliverable(root, trial_id, marker_text, index_text, app_text):
     return d
 
 
+def test_delivery_max_tokens_is_configurable(monkeypatch):
+    monkeypatch.setenv("P6_DELIVERY_MAX_TOKENS", "16384")
+    assert db._delivery_max_tokens() == 16384
+    monkeypatch.setenv("P6_DELIVERY_MAX_TOKENS", "bad")
+    assert db._delivery_max_tokens() == 32768
+
+
 def test_list_versions_empty(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DELIVERABLES_ROOT", tmp_path)
     assert db.list_versions("T1") == []

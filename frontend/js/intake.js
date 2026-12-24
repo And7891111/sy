@@ -6,7 +6,7 @@
     {id:'TPL-CONTENT-COMMUNITY-WORKFLOW',version:'3.0',name:'内容社区 / 分享平台',extra:[['CONTENT-CHECK','内容流程与发布验收','tester','内容发布验证报告']]},
     {id:'TPL-CAMPUS-REGISTRATION',version:'3.0',name:'校园报名 / 容量验收',extra:[]}
   ];
-  const trim=v=>String(v??'').trim(),copy=v=>JSON.parse(JSON.stringify(v));
+  const trim=v=>String(v??'').trim(),copy=v=>JSON.parse(JSON.stringify(v)),MAX_FEATURES=30;
   const initial=()=>({name:'',goal:'',users:'',constraints:'',template:TEMPLATES[0].id,features:[{name:'',acceptance:''}]});
   const examples={
     registration:{name:'校园活动报名',goal:'实现社团活动报名并保证报名人数不超过名额。',users:'学生、活动组织者',constraints:'以两人名额和三位虚拟学生验证报名边界。',template:'TPL-CAMPUS-REGISTRATION',features:[
@@ -20,7 +20,7 @@
     const errors=[];if(!trim(raw.name))errors.push('请填写项目名称');if(!trim(raw.goal))errors.push('请填写项目目标 / 自然语言需求');
     if(!TEMPLATES.some(t=>t.id===raw.template))errors.push('请选择有效的流程模板');
     const rows=Array.isArray(raw.features)?raw.features:[];
-    if(!rows.length||rows.length>12)errors.push('须有 1–12 条功能需求');
+    if(!rows.length||rows.length>MAX_FEATURES)errors.push('须有 1–'+MAX_FEATURES+' 条功能需求');
     const seen=new Set();rows.forEach((r,i)=>{if(!trim(r.name))errors.push('第 '+(i+1)+' 条功能缺少名称');if(!trim(r.acceptance))errors.push('第 '+(i+1)+' 条功能缺少可验收条件');const n=trim(r.name).toLowerCase();if(n&&seen.has(n))errors.push('第 '+(i+1)+' 条功能重复');seen.add(n);});
     return {valid:!errors.length,issues:errors};
   }
@@ -75,7 +75,7 @@
   }
   function asText(brief){return [brief.project_name,'项目目标：'+brief.goal,'流程模板：'+brief.template_id+'@'+brief.template_version,'面向用户：'+(brief.target_users||'待确认'),'约束：'+(brief.constraints||'待确认'),...brief.requirements.flatMap(r=>[r.requirement_id+' '+r.title,r.acceptance_id+' '+r.acceptance_criteria])].join('\n');}
   function structuredSpec(brief,graph){return {brief_id:brief.brief_id,baseline_status:'DRAFT',project_goal:brief.goal,target_users:brief.target_users,constraints:brief.constraints,template_id:brief.template_id,template_version:brief.template_version,requirements:copy(brief.requirements),planned_graph:copy(graph),source:'structured-user-input',stages:['需求基线','架构设计','WBS / DAG 规划','执行前质量门禁','开发与验证','产物验收','交付与复盘']};}
-  const api={templates:TEMPLATES,initial,examples,validateBrief,buildBrief,buildPlan,validateTrace,asText,structuredSpec};
+  const api={templates:TEMPLATES,maxFeatures:MAX_FEATURES,initial,examples,validateBrief,buildBrief,buildPlan,validateTrace,asText,structuredSpec};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   global.TaskflowIntake=Object.freeze(api);
 })(typeof window!=='undefined'?window:globalThis);

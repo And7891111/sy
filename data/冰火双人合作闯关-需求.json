@@ -1,0 +1,57 @@
+{
+  "name": "冰火双人合作闯关游戏",
+  "goal": "开发一款本地同屏双人合作解谜闯关游戏：P1 操控火角色、P2 操控冰角色，利用火融冰、冰冻水与元素强度抵消等机制协同解开机关、通过 12 个关卡并抵达双人出口。",
+  "users": "双人玩家（儿童与亲子、同学同屏合作）、游戏设计者、课程验收评审",
+  "constraints": "2D 俯视/横版网格，TILE=32px，60 FPS 固定物理步长；本地同屏双人键盘操作；纯本地运行，使用内置示例关卡与虚拟数据，不接入登录、支付或外部网络资源；通过项目工作流的规格冻结、DAG 规划、质量门禁与双人验收闭环。",
+  "template": "TPL-SE-WORKFLOW",
+  "features": [
+    {
+      "name": "全局配置与网格物理系统",
+      "acceptance": "提供 game_config.json，包含 tile_size=32、gravity=1800 px/s²、max_fall_speed=900、jump_buffer_s=0.12、coyote_time_s=0.10、level_time_limit_s=180、shared_hp=true 及三档难度系数；按 40×18 网格渲染，物理固定 60 FPS 步长，越界坐标不导致崩溃。"
+    },
+    {
+      "name": "火角色 P1 移动与技能",
+      "acceptance": "P1 碰撞盒 20×28 px，最大速度 220 px/s、起跳 520 px/s、可变跳高系数 0.45；火球冷却 0.60 s、射程 8 格、速度 420 px/s，命中冰墙每层减 1 耐久；火焰冲刺冷却 2.4 s、位移 96 px、无敌 0.25 s；火角色免疫熔岩与火喷，接触深水每 1.0 s 扣 1 HP。"
+    },
+    {
+      "name": "冰角色 P2 移动与技能",
+      "acceptance": "P2 碰撞盒 20×28 px，移动跳跃参数与 P1 一致；冰锥冷却 0.60 s、射程 8 格、速度 420 px/s，命中火墙每层减 1 耐久并将水面冻结为冰桥 6 s；冰盾冷却 3.0 s、持续 2.0 s、半径 1.5 格，可抵挡 1 次火/熔岩伤害并可托举同伴 1 次；冰角色免疫深水，接触熔岩每 0.5 s 扣 1 HP。"
+    },
+    {
+      "name": "元素交互矩阵与强度抵消",
+      "acceptance": "实现火球/冰锥/角色接触/蒸汽对冰墙、火墙、水面、熔岩、木箱、冰桥、双玩家的完整交互矩阵；同格冰火共存时按 intensity（默认 1）比较，高者抵消低者并保留差值，相等则双双消失；火球蒸发水面产生 1.5 s 蒸汽，冰锥冷却熔岩生成 4 s 石台，木箱点燃 1.2 s 后销毁；好友伤害关闭。"
+    },
+    {
+      "name": "地形 Tile 系统（11 种）",
+      "acceptance": "实现 ID 0–10 的地形表：空气、石地、冰墙(耐久3)、火墙(耐久3)、水面(减速0.6)、熔岩、木箱(耐久2可推)、尖刺、冰桥(耐久2、6s TTL)、石台、出口门；冰墙受火 3→2→1→0 变空气，火墙受冰同理，冰桥 TTL 归零或受火恢复水面；每个状态转移可由事件日志复现。"
+    },
+    {
+      "name": "动态实体与机关系统",
+      "acceptance": "实现 collectible（星火/冰晶，分值100）、checkpoint（双人同时经过激活）、pressure_plate（required=any/both，松开 0.6 s 后关门）、door、lever（E 键切换）、crate（0.25 s 推 1 格）、emitter（周期 2.0 s 喷火/喷冰，可被对应元素封堵）；双人同时踩板才开门，单人进入出口不触发通关。"
+    },
+    {
+      "name": "关卡数据格式与 12 关难度曲线",
+      "acceptance": "定义可校验的 level.schema.json（level_id、width、height、time_limit_s、spawn、exit、checkpoints、tiles 行程编码、entities、hint、par_time_s）；提供 12 关：L-01~L-03 教学（融冰墙/冻水面/双人压板）、L-04~L-06 强度抵消与推箱、L-07~L-09 周期喷发与冰盾托举、L-10~L-12 联动机关与限时收集；每关至少 1 组可解路径且通过自动化测试。"
+    },
+    {
+      "name": "双人状态机与协作机制",
+      "acceptance": "玩家状态机包含 IDLE/RUN/JUMP/FALL/SKILL/HURT/INVULN/DEAD，受击 0.25 s、无敌 1.0 s；共享 HP 模式下任一玩家 HP 归零即失败；两名玩家必须同时站在出口格才触发 level_complete；支持双人同时激活 checkpoint 并在复活点同时重生。"
+    },
+    {
+      "name": "运行时状态与存档系统",
+      "acceptance": "定义运行时快照结构（version、level_id、elapsed_s、hp、deaths、score、active_checkpoint、players 技能冷却、tile_overrides TTL、entities 状态）；本地保存 progress.unlocked_level、progress.best[level_id]（score/time_s/deaths）与 settings.volume/difficulty；刷新页面后可恢复已解锁关卡与最佳记录，损坏存档自动回退默认值。"
+    },
+    {
+      "name": "数值平衡与三档难度",
+      "acceptance": "提供 easy/normal/hard 三档：共享 HP 为 7/5/3，关卡限时系数 ×1.5/×1.0/×0.8，伤害间隔 ×1.3/×1.0/×0.7，每关复活次数 无限/3/1；评分公式 score=1000+max(0,time_limit-elapsed)*5+(deaths==0?500:0)+collectibles*100，评级 ≥2200 三星、≥1600 二星、通关一星；三档均可完整通关。"
+    },
+    {
+      "name": "事件日志与结算流程",
+      "acceptance": "记录 element_reaction、player_damage、checkpoint_activated、level_complete、level_failed 五类事件及载荷；通关按停表→算分/星级→写最佳记录→解锁下一关→展示重试/下一关的顺序执行；失败展示具体原因（HP 归零或超时）且可原地重试。"
+    },
+    {
+      "name": "验收用例与质量门禁",
+      "acceptance": "覆盖 5 条核心验收：火球 3 次命中冰墙变空气；冰锥冻水面成冰桥且 6 s 后恢复、受火立即恢复；火角色站熔岩 5 s 不掉血而冰角色 0.5 s 扣 1 HP；双人同时压板开门、单人离开 0.6 s 关门；双人同时进出口才算通关且得分与公式一致；全部用例通过后方可进入交付阶段。"
+    }
+  ]
+}
