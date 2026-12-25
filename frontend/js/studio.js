@@ -13,9 +13,25 @@
     qa: ['质量检查','QA','orange','验收报告']
   };
   const clone = x => JSON.parse(JSON.stringify(x));
-  const KEY = 'taskflow.studio.v1', HIST = 'taskflow.studio.history.v1', MODEL = 'taskflow.studio.model.v1', INTAKE = 'taskflow.studio.intake.v1', SPEC = 'taskflow.studio.spec.v1';
+  const KEY = 'taskflow.studio.v1', HIST = 'taskflow.studio.history.v1', MODEL = 'taskflow.studio.model.v1', INTAKE = 'taskflow.studio.intake.v1', SPEC = 'taskflow.studio.spec.v1', API = 'taskflow.studio.api.v1';
   const safeRead = (k, fallback) => { try { return JSON.parse(global.localStorage.getItem(k)) || fallback; } catch (_) { return fallback; } };
   const safeWrite = (k,v) => { try {global.localStorage.setItem(k,JSON.stringify(v));return true;}catch(_){return false;} };
+  const apiConfig = () => {
+    const q = new URLSearchParams(global.location ? global.location.search : '');
+    const saved = safeRead(API, {});
+    const cfg = typeof saved === 'object' && saved ? saved : {};
+    return {
+      base: String(q.get('api') || cfg.base || '').trim().replace(/\/+$/, ''),
+      token: String(q.get('token') || cfg.token || '').trim(),
+    };
+  };
+  const setApiConfig = cfg => { safeWrite(API, {base:String(cfg.base||'').trim().replace(/\/+$/,''), token:String(cfg.token||'').trim()}); };
+  function apiFetch(path, options = {}) {
+    const cfg = apiConfig();
+    const headers = { ...(options.headers || {}) };
+    if (cfg.token) headers.Authorization = 'Bearer ' + cfg.token;
+    return global.fetch(cfg.base + path, { ...options, headers });
+  }
   const roleInfo = r => ROLE[r] || [r || '自定义节点','ND','blue','产物'];
   function seed() {
     const defs = [
@@ -397,7 +413,7 @@
       if(aiButton.dataset.busy==='1')return;
       aiButton.dataset.busy='1';aiButton.disabled=true;aiButton.textContent='整理中…';
       try{
-        const r=await fetch('/api/studio/intake/parse',{method:'POST',headers:{'Content-Type':'application/json'},
+        const r=await apiFetch('/api/studio/intake/parse',{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({text:source})});
         const data=await r.json().catch(()=>({}));
         if(!r.ok||!data.ok)throw Error(data.error||('HTTP '+r.status));
@@ -510,7 +526,7 @@
       [meta.pinned?'取消置顶':'置顶',()=>{patchDeliveryMeta(d.trial_id,{pinned:!meta.pinned});renderHistoryPanel();}],
       ['重命名',()=>{const name=global.prompt('输入新的任务名称：',deliveryName(d));if(name&&name.trim()){patchDeliveryMeta(d.trial_id,{name:name.trim()});renderHistoryPanel();if(selectedDelivery?.trial_id===d.trial_id){const l=doc.getElementById('history-task-label');if(l)l.textContent=name.trim()+' · '+(d.port?'端口 '+d.port:'');}}}],
       ['复制访问地址',async()=>{const url=d.url||'';try{await navigator.clipboard.writeText(url);}catch(_){const t=E('textarea');t.value=url;doc.body.appendChild(t);t.select();try{doc.execCommand('copy');}catch(_){}t.remove();}notice='已复制访问地址：'+url;renderStatus();}],
-      ['打开文件夹',async()=>{try{const r=await fetch('/api/deliveries/'+encodeURIComponent(d.trial_id)+'/open-folder');if(!r.ok)throw Error('HTTP '+r.status);notice='已打开文件夹：'+(await r.json()).path;}catch(e){notice='打开文件夹失败：'+e.message;}renderStatus();}],
+      ['打开文件夹',async()=>{try{const r=await apiFetch('/api/deliveries/'+encodeURIComponent(d.trial_id)+'/open-folder');if(!r.ok)throw Error('HTTP '+r.status);notice='已打开文件夹：'+(await r.json()).path;}catch(e){notice='打开文件夹失败：'+e.message;}renderStatus();}],
       [meta.archived?'取消归档':'归档',()=>{patchDeliveryMeta(d.trial_id,{archived:!meta.archived});renderHistoryPanel();notice=(meta.archived?'已取消归档':'已归档')+'：'+deliveryName(d);renderStatus();}]
     ];
     items.forEach(([label,fn])=>{const b=btn(label,e=>{e.stopPropagation();closeHistMenu();fn();});menu.appendChild(b);});
@@ -557,7 +573,7 @@
   }
   async function loadDeliveries(){
     try{
-      const resp=await fetch('/api/deliveries',{cache:'no-store'});
+      const resp=await apiFetch('/api/deliveries',{cache:'no-store'});
       if(!resp.ok)throw Error('HTTP '+resp.status);
       const data=await resp.json();deliveries=Array.isArray(data.deliveries)?data.deliveries:[];
       renderHistoryPanel();
@@ -616,7 +632,7 @@
     if(brief&&brief.requirements&&brief.requirements.length)return adoptProjectBrief({brief,trial_id:trialId});
     let textBrief='';
     try{
-      const md=await fetch('/api/studio/workflow-trials/'+encodeURIComponent(trialId)+'/deliverable',{cache:'no-store'});
+      const md=await apiFetch('/api/studio/workflow-trials/'+encodeURIComponent(trialId)+'/deliverable',{cache:'no-store'});
       if(md.ok){const dd=await md.json();textBrief=(dd.deliverable&&dd.deliverable.brief)||'';}
     }catch(_){}
     return textBrief?adoptProjectBrief({brief:textBrief,trial_id:trialId}):false;
@@ -628,7 +644,7 @@
     renderHistoryPanel();toggleHistoryPanel(false);
     if(selectedDelivery){
       try{
-        const resp=await fetch('/api/studio/workflow-trials/'+encodeURIComponent(trialId),{cache:'no-store'});
+        const resp=await apiFetch('/api/studio/workflow-trials/'+encodeURIComponent(trialId),{cache:'no-store'});
         if(resp.ok){
           const data=await resp.json();const trial=data.trial||data;
           if(await adoptTrialBrief(trial))notice='已载入该项目需求规格，前面页面已同步。';
@@ -830,16 +846,14 @@
   let liveConfig=null, liveRecords=[], liveSelected=null, liveBusy=false,liveMessage='点击检测后端配置，然后发起评审。';
   let reviewApplyOpen=false, reviewApplyPicked={}, reviewApplyUndo=null, liveConv=null;
   async function liveRequest(path,options={}){
-    const token=new URLSearchParams(global.location.search).get('token');
     const headers={'Accept':'application/json',...(options.headers||{})};
-    if(token)headers.Authorization='Bearer '+token;
     const timeoutMs=options.timeoutMs||120000;
     const controller=(global.AbortController)?new AbortController():null;
     const timer=controller?setTimeout(()=>controller.abort(),timeoutMs):null;
     const fetchOpts={cache:'no-store',...options,headers};
     if(controller)fetchOpts.signal=controller.signal;
     try{
-      const response=await fetch(path,fetchOpts);
+      const response=await apiFetch(path,fetchOpts);
       const data=await response.json();
       if(!response.ok||!data.ok)throw Error(data.error||('HTTP '+response.status));
       return data;
@@ -1364,7 +1378,7 @@
   const nodeReviewRoles={requirement:'需求评审',architect:'架构评审',decomposer:'规划评审','quality-gate':'质量评审',qa:'质量评审'};
   async function loadDeliveryVersions(trialId){
     try{
-      const r=await fetch(trialPath+'/'+encodeURIComponent(trialId)+'/deliverable/versions',{cache:'no-store'});
+      const r=await apiFetch(trialPath+'/'+encodeURIComponent(trialId)+'/deliverable/versions',{cache:'no-store'});
       if(r.ok){const d=await r.json();deliveryVersions=d.versions||[];}
       else deliveryVersions=[];
     }catch(_){deliveryVersions=[];}
@@ -2036,9 +2050,22 @@
 
 
   function renderModels(){
-    const p=E('div','studio-view');append(p,E('h3','','模型与 API 配置'),E('p','','在此维护非敏感模型配置。API Key 由后端 .env 或环境变量管理，不在网页输入、读取或保存密钥。模型配置不会自动写入后端。'));
+    const p=E('div','studio-view');append(p,E('h3','','模型与 API 配置'),E('p','','在此选择要接入的后端 API 地址与访问令牌，并维护非敏感模型配置。API Key 由后端 .env 或环境变量管理，不在网页输入、读取或保存密钥。'));
+    const cfg=apiConfig();
+    const apiBox=E('div','st-run-panel');
+    append(apiBox,E('h4','','后端 API 地址（可自行选择接入）'),
+      E('p','','部署在 Vercel 等静态站点时，在此填写可访问的 Taskflow 后端地址（例如 http://127.0.0.1:3000 或隧道 HTTPS 地址），即可使用讨论、评审、试运行与交付物生成。地址与令牌仅保存在当前浏览器，不写入服务器。'));
+    const apiInput=E('input');apiInput.type='text';apiInput.value=cfg.base;apiInput.placeholder='留空=与页面同源；例如 http://127.0.0.1:3000';apiInput.style.flex='1 1 360px';
+    const tokenInput=E('input');tokenInput.type='password';tokenInput.value=cfg.token;tokenInput.placeholder='访问令牌（可选，对应 P6_API_TOKEN）';tokenInput.style.maxWidth='240px';
+    const apiState=E('p','','当前：'+(cfg.base||'同源后端')+(cfg.token?' · 已配置令牌':''));
+    const applyApi=()=>{setApiConfig({base:apiInput.value,token:tokenInput.value});apiState.textContent='已保存：'+(apiConfig().base||'同源后端')+(apiConfig().token?' · 已配置令牌':'');};
+    const presetRow=E('div','studio-tools');
+    [['同源后端',''],['本机 3000','http://127.0.0.1:3000']].forEach(([label,val])=>presetRow.appendChild(btn(label,()=>{apiInput.value=val;applyApi();})));
+    const apiRow=E('div','studio-tools');append(apiRow,apiInput,tokenInput);
+    const apiTools=E('div','studio-tools');append(apiTools,btn('保存并连接',applyApi,'st-primary'));
+    append(apiBox,presetRow,apiRow,apiTools,apiState);p.appendChild(apiBox);
     const modeNote=E('p','','正在读取开发 Agent 运行模式…');p.appendChild(modeNote);
-    fetch('/api/studio/runtime-mode',{cache:'no-store'}).then(r=>r.json()).then(d=>{modeNote.textContent=(d.available?'真实模型可用':'本地规则补跑')+' · '+(d.reason||'');}).catch(e=>{modeNote.textContent='运行模式读取失败：'+e.message;});
+    apiFetch('/api/studio/runtime-mode',{cache:'no-store'}).then(r=>r.json()).then(d=>{modeNote.textContent=(d.available?'真实模型可用':'本地规则补跑')+' · '+(d.reason||'');}).catch(e=>{modeNote.textContent='运行模式读取失败：'+e.message;});
     const form=E('div','st-model-grid st-form'),l=E('label','','模型服务商'),sel=E('select');
     const providers={'DeepSeek':['https://api.deepseek.com/v1','deepseek-chat'],'阿里云百炼':['https://dashscope.aliyuncs.com/compatible-mode/v1','qwen-plus'],'智谱 GLM':['https://open.bigmodel.cn/api/paas/v4','glm-4.5-flash'],'自定义 OpenAI 兼容':['','']};
     Object.keys(providers).forEach(k=>{const o=E('option','',k);o.value=k;sel.appendChild(o);});sel.value=profile.provider;append(l,sel);form.appendChild(l);
@@ -2046,14 +2073,14 @@
     const base=field(form,'Base URL',profile.base,v=>profile.base=v);base.parentElement.classList.add('full');
     sel.addEventListener('change',()=>{profile.provider=sel.value;[profile.base,profile.model]=providers[sel.value];base.value=profile.base;mod.value=profile.model;preview.textContent=configText();});
     const saveProfile=()=>{profile={provider:sel.value,base:base.value.trim(),model:mod.value.trim()};safeWrite(MODEL,profile);preview.textContent=configText();}; 
-    append(p,form);const tools=E('div','studio-tools');tools.style.margin='14px 0';append(tools,btn('保存模型配置',saveProfile,'st-primary'),btn('导出 .env 示例',()=>{saveProfile();download('taskflow.env.example',configText(),'text/plain');}),btn('检测 P6 后端',async()=>{try{const r=await fetch('/api/health',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const data=await r.json();backendState=data.ok?'P6 后端可访问 · 不代表大模型已认证':'P6 返回非正常状态';}catch(e){backendState='后端不可访问：'+e.message;}health.textContent=backendState;}));p.appendChild(tools);
+    append(p,form);const tools=E('div','studio-tools');tools.style.margin='14px 0';append(tools,btn('保存模型配置',saveProfile,'st-primary'),btn('导出 .env 示例',()=>{saveProfile();download('taskflow.env.example',configText(),'text/plain');}),btn('检测 P6 后端',async()=>{try{const r=await apiFetch('/api/health',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const data=await r.json();backendState=data.ok?'P6 后端可访问 · 不代表大模型已认证':'P6 返回非正常状态';}catch(e){backendState='后端不可访问：'+e.message;}health.textContent=backendState;}));p.appendChild(tools);
     const health=E('p','',backendState);p.appendChild(health);
     const configText=()=>['LLM_API_KEY=请在后端本地填写','LLM_BASE_URL='+profile.base,'LLM_MODEL='+profile.model].join('\n');
     const preview=E('pre','',configText());p.appendChild(preview);
-    append(p,E('p','','请把配置值填入项目根目录的 .env，并在后端环境变量中配置同名字段。现有网页的全面真实执行入口仍待 P1/P4/P6 联调；可进入「真实模型评审」发起单次真实模型调用。'));body.appendChild(p);
+    append(p,E('p','','请把配置值填入后端的 .env 或环境变量，并在上方「后端 API 地址」选择要接入的服务；配置连通后可进入「真实模型评审」或「运行工作台」发起真实执行。'));body.appendChild(p);
   }
   async function readRemote(){
-    try{const r=await fetch('/api/runs',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const d=await r.json();remoteRuns=Array.isArray(d.runs)?d.runs:[];backendState='读取了 '+remoteRuns.length+' 条后端运行记录';}catch(e){backendState='读取后端历史失败：'+e.message;}renderBody();
+    try{const r=await apiFetch('/api/runs',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const d=await r.json();remoteRuns=Array.isArray(d.runs)?d.runs:[];backendState='读取了 '+remoteRuns.length+' 条后端运行记录';}catch(e){backendState='读取后端历史失败：'+e.message;}renderBody();
   }
   // ===== Agent 讨论生成规格（从 Submission 移植，自包含） =====
   const DISCUSS_ROLES={pm:'产品 Agent',architect:'架构 Agent',developer:'开发 Agent',tester:'测试 Agent',ux:'体验 Agent'};
@@ -2107,7 +2134,7 @@
   }
   async function discussApi(path,body){
     const opt=body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{};
-    const r=await fetch(path,{cache:'no-store',...opt});
+    const r=await apiFetch(path,{cache:'no-store',...opt});
     const d=await r.json();
     if(!r.ok)throw Error(d.error||('HTTP '+r.status));
     return d;
@@ -2346,7 +2373,7 @@
   }
   async function openTrialDelivery(trialId){
     try{
-      const resp=await fetch('/api/studio/workflow-trials/'+encodeURIComponent(trialId)+'/deliverable',{cache:'no-store'});
+      const resp=await apiFetch('/api/studio/workflow-trials/'+encodeURIComponent(trialId)+'/deliverable',{cache:'no-store'});
       if(!resp.ok)throw Error('HTTP '+resp.status);
       const data=await resp.json();currentDeliverable=data.deliverable;await loadDeliveryVersions(trialId);openTrials();
     }catch(e){notice='读取交付详情失败：'+e.message;renderStatus();}
@@ -2355,17 +2382,17 @@
     const base='/api/studio/workflow-trials/'+encodeURIComponent(d.trial_id)+'/deliverable';
     let url=d.url||'';
     try{
-      let resp=await fetch(base+'/run',{cache:'no-store'});
+      let resp=await apiFetch(base+'/run',{cache:'no-store'});
       let state=resp.ok?await resp.json():{};
       if(!state.running){
         notice='正在启动 '+d.project+' 的交付服务…';renderStatus();
-        resp=await fetch(base+'/run',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+        resp=await apiFetch(base+'/run',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
         if(!resp.ok){const t=await resp.text();throw Error(t.slice(0,120));}
         state=await resp.json();
       }
       for(let i=0;i<20&&!state.running;i++){
         await new Promise(r=>setTimeout(r,300));
-        const s=await fetch(base+'/run',{cache:'no-store'});
+        const s=await apiFetch(base+'/run',{cache:'no-store'});
         if(s.ok)state=await s.json();
       }
       url=(state.running&&state.url)||state.preferred_url||url;
@@ -2384,7 +2411,7 @@
     });else panel.appendChild(E('div','st-empty','暂无本地试运行记录'));
     const detail=E('div','st-history-detail');detail.id='st-dry-detail';panel.appendChild(detail);
     if(history.length){const h=history[0];append(detail,E('h3','','最近一次 · '+(h.result.valid?'验证通过':'验证失败')));if(h.result.issues.length)detail.appendChild(E('pre','',h.result.issues.join('\n')));const line=E('div','st-timeline');h.result.waves.forEach((wave,j)=>append(line,append(E('div','st-timeline-row'),E('b','','WAVE '+(j+1)),E('span','',wave.map(id=>h.graph.tasks.find(t=>t.task_id===id)?.title||id).join(' / ')),E('small','','本地试算'))));detail.appendChild(line);}
-    panel.appendChild(E('h3','','真实后端运行'));remoteRuns.forEach(r=>{const id=r.run_id||r.runId;if(!id)return;append(panel,append(E('div','st-history-item'),append(E('div'),E('b','',id),E('small','',String(r.status||'已记录'))),btn('证据详情',async()=>{try{const resp=await fetch('/api/runs/'+encodeURIComponent(id));if(!resp.ok)throw Error('HTTP '+resp.status);remoteDetail=await resp.json();}catch(e){remoteDetail={error:e.message};}renderBody();})));});if(!remoteRuns.length)panel.appendChild(E('div','st-empty','尚未读取真实运行，或后端无记录'));if(remoteDetail)panel.appendChild(E('pre','',JSON.stringify(remoteDetail,null,2)));body.appendChild(panel);
+    panel.appendChild(E('h3','','真实后端运行'));remoteRuns.forEach(r=>{const id=r.run_id||r.runId;if(!id)return;append(panel,append(E('div','st-history-item'),append(E('div'),E('b','',id),E('small','',String(r.status||'已记录'))),btn('证据详情',async()=>{try{const resp=await apiFetch('/api/runs/'+encodeURIComponent(id));if(!resp.ok)throw Error('HTTP '+resp.status);remoteDetail=await resp.json();}catch(e){remoteDetail={error:e.message};}renderBody();})));});if(!remoteRuns.length)panel.appendChild(E('div','st-empty','尚未读取真实运行，或后端无记录'));if(remoteDetail)panel.appendChild(E('pre','',JSON.stringify(remoteDetail,null,2)));body.appendChild(panel);
   }
   header();
   const historyTrigger=doc.getElementById('history-task-trigger');
