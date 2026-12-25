@@ -1,0 +1,45 @@
+{
+  "status": "passed",
+  "generated_at": "2026-12-25T14:40:19.918138+00:00",
+  "standard": "university-software-engineering-capstone",
+  "scope": "python-tests / node-tests / p6-verify / browser-e2e",
+  "steps": {
+    "python_tests": {
+      "ok": true,
+      "command": "python -m pytest -p no:cacheprovider -p no:warnings",
+      "returncode": 0,
+      "summary": "250 passed"
+    },
+    "node_tests": {
+      "ok": true,
+      "command": "node --test tests/*.test.js frontend/tests/*.test.js",
+      "returncode": 0,
+      "summary": "ℹ pass 15",
+      "failures": "ℹ fail 0"
+    },
+    "p6_verify": {
+      "ok": true,
+      "command": "python -m p6 verify --db data/p6-ci.sqlite3",
+      "returncode": 0,
+      "summary": {
+        "runs": 1,
+        "nodes": 5,
+        "events": 10,
+        "artifacts": 5,
+        "interventions": 0,
+        "evidence": 2,
+        "snapshots": 1,
+        "spec_confirmations": 0
+      },
+      "event_count": 10
+    },
+    "browser_e2e": {
+      "ok": true,
+      "evidence": "docs/evidence/browser-e2e.json"
+    }
+  },
+  "notes": [
+    "npm test 无参数会递归发现 artifacts/runs/ 下历史 DevAgent 生成工作区中的 .test.js，不属于项目自带测试；项目自带测试按上述命令执行。",
+    "离线确定性验证与真实模型调用分开计数；未知用量不按 0 计。"
+  ]
+}

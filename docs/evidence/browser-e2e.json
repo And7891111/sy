@@ -1,0 +1,35 @@
+{
+  "ok": true,
+  "generated_at": "2026-12-25T14:33:39.806207+00:00",
+  "url": "http://127.0.0.1:3000/",
+  "title": "Taskflow 骨架服务",
+  "flow": [
+    {
+      "step": "页面加载",
+      "result": "工作台首页加载成功，九页签与侧栏历史任务可见"
+    },
+    {
+      "step": "案例输入",
+      "result": "点击「载入校园报名验收案例」，项目名=校园活动报名，模板=校园报名 / 容量验收，1 条功能需求"
+    },
+    {
+      "step": "生成规划草案",
+      "result": "BRIEF-E5XPU3 · 1 条需求 · 10 个规划节点 · 10 个执行波次；页面明确标注「已生成规划草案（规则模板，未调用 AI）」"
+    },
+    {
+      "step": "流程图渲染",
+      "result": "预览可编辑流程图展示 10 个节点（REQ-BASE/REVIEW-REQ/ARC-01/PM-01/QA-PRE/DEV-001/TEST-001/QA-FINAL/RELEASE/OBS-01）与节点编辑器、上游依赖勾选"
+    },
+    {
+      "step": "本地校验",
+      "result": "点击「本地校验」→「最近一次 · 验证通过」；本地试运行与真实后端运行明确区分"
+    }
+  ],
+  "checks": {
+    "page_load": true,
+    "case_input": true,
+    "flowchart_render": true,
+    "local_validation": true
+  },
+  "notes": "本次浏览器端到端为离线规则路径，未调用真实模型；真实模型调用证据见 docs/p4-assignment3.md 与 engineering-log/weekly/。"
+}
