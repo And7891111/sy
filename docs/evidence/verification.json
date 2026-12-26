@@ -1,6 +1,6 @@
 {
   "status": "passed",
-  "generated_at": "2026-12-25T15:16:47.924422+00:00",
+  "generated_at": "2026-12-25T14:40:19.918138+00:00",
   "standard": "university-software-engineering-capstone",
   "scope": "python-tests / node-tests / p6-verify / browser-e2e",
   "steps": {
@@ -8,7 +8,7 @@
       "ok": true,
       "command": "python -m pytest -p no:cacheprovider -p no:warnings",
       "returncode": 0,
-      "summary": "253 passed"
+      "summary": "250 passed"
     },
     "node_tests": {
       "ok": true,

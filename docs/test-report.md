@@ -6,7 +6,7 @@
 
 | 验证项 | 命令 | 结果 |
 | --- | --- | --- |
-| Python 全量测试 | `python -m pytest -p no:cacheprovider -p no:warnings` | **253 passed**，退出码 0 |
+| Python 全量测试 | `python -m pytest -p no:cacheprovider -p no:warnings` | **250 passed**，退出码 0 |
 | 项目自带 Node 测试 | `node --test tests/*.test.js frontend/tests/*.test.js` | **15 passed / 0 fail**，退出码 0 |
 | P6 自检 | `python -m p6 verify --db data/p6-ci.sqlite3` | **ok: true**，`runs=1 / nodes=5 / events=10 / artifacts=5 / evidence=2` |
 | 浏览器端到端 | 打开 `http://127.0.0.1:3000/`，载入案例 → 生成规划 → 预览流程图 → 本地校验 | **ok: true**，四项检查全过 |

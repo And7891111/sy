@@ -159,30 +159,12 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
 
         # --- helpers -------------------------------------------------------
 
-        def _cors_headers(self) -> None:
-            origin = self.headers.get("Origin", "")
-            if origin:
-                self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Vary", "Origin")
-            else:
-                self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
-
-        def do_OPTIONS(self) -> None:  # noqa: N802
-            self.send_response(204)
-            self.send_header("Content-Length", "0")
-            self._cors_headers()
-            self.send_header("Access-Control-Max-Age", "86400")
-            self.end_headers()
-
         def _send_json(self, status: int, payload: Any) -> None:
             body = _json(payload)
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            self._cors_headers()
             self.end_headers()
             self.wfile.write(body)
 
@@ -651,10 +633,8 @@ def make_handler(store: P6Store) -> type[BaseHTTPRequestHandler]:
             if path.startswith("/api/studio/"):
                 origin = self.headers.get("Origin")
                 if origin and urlparse(origin).netloc != self.headers.get("Host"):
-                    expected = os.environ.get("P6_API_TOKEN", "").strip()
-                    if not expected or not self._authorized(query):
-                        self._send_error(403, "Cross-origin request denied")
-                        return
+                    self._send_error(403, "Cross-origin request denied")
+                    return
                 if not self.headers.get("Content-Type", "").startswith("application/json"):
                     self._send_error(415, "JSON required")
                     return
